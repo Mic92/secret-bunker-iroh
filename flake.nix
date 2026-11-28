@@ -55,6 +55,7 @@
           bunker = import ./. { inherit pkgs; };
         in
         {
+          bunker-creds = pkgs.testers.runNixOSTest (import ./nix/tests/bunker-creds.nix { inherit self; });
           secrets = import ./nix/tests/secrets.nix { inherit pkgs bunker; };
         };
     };
