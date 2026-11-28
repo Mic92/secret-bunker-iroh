@@ -1,8 +1,10 @@
-//! Per-host daemon serving a secret-bunker replica mirror to systemd
-//! units through the `LoadCredential=` socket protocol.
+//! A daemon that gives systemd units access to bunker secrets through
+//! `LoadCredential=`. It runs on each host and answers from a local
+//! replica of the bunker.
 
 pub mod convention;
 pub mod lookup;
+pub mod mirror;
 pub mod restart;
 pub mod server;
 pub mod systemd;

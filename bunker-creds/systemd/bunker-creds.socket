@@ -1,0 +1,10 @@
+[Unit]
+Description=secret-bunker credentials for LoadCredential=
+Documentation=https://github.com/fables-for-robots/secret-bunker-iroh
+
+[Socket]
+ListenStream=/run/bunker-creds.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

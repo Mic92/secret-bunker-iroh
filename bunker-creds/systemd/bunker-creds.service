@@ -1,0 +1,49 @@
+[Unit]
+Description=secret-bunker credential daemon
+Documentation=https://github.com/fables-for-robots/secret-bunker-iroh
+Requires=bunker-creds.socket
+# No After=network-online.target on purpose. The daemon can serve from
+# its mirror without network, and units that set up the network may need
+# credentials from it.
+Wants=network-online.target bunker-creds-keygen.service
+After=bunker-creds-keygen.service
+
+[Service]
+Type=notify
+# Sets BUNKER_ID and, optionally, BUNKER_ADDR.
+EnvironmentFile=-/etc/bunker-creds.env
+ExecStart=@bindir@/bunker-creds serve
+LoadCredentialEncrypted=identity.key:/var/lib/bunker-creds/identity.cred
+StateDirectory=bunker-creds
+StateDirectoryMode=0700
+WatchdogSec=3min
+# Requests that wait for a secret are kept here while the daemon is
+# restarted or stopped. Otherwise their units would start with an empty
+# credential.
+FileDescriptorStoreMax=4096
+FileDescriptorStorePreserve=yes
+Restart=on-failure
+RestartSec=5
+
+# Runs as root so that systemd lets it restart units. It does not need
+# any capabilities.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# @privileged is not excluded: SQLite calls fchown() when it runs as root.
+SystemCallFilter=@system-service

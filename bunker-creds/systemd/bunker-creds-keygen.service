@@ -1,0 +1,13 @@
+[Unit]
+Description=Generate the bunker-creds host identity
+Documentation=https://github.com/fables-for-robots/secret-bunker-iroh
+# Runs when there is no key yet, or when a new one was put in place.
+ConditionPathExists=|!/var/lib/bunker-creds/identity.cred
+ConditionPathExists=|/var/lib/bunker-creds/identity.key
+Before=bunker-creds.service
+
+[Service]
+Type=oneshot
+ExecStart=@bindir@/bunker-creds keygen
+StateDirectory=bunker-creds
+StateDirectoryMode=0700
