@@ -9,14 +9,20 @@ description = "Serve a secret-bunker replica mirror to systemd units via LoadCre
 [dependencies]
 secret-bunker-iroh = { path = ".." }
 anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+iroh = "1"
+rustix = { version = "1", features = ["system"] }
 sd-notify = { version = "0.5", features = ["fdstore"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
+tracing-journald = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 zeroize = "1"
 
 [dev-dependencies]
 age = "0.11"
-iroh = "1"
 rustix = { version = "1", features = ["net", "process"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
