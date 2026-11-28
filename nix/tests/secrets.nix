@@ -1,0 +1,203 @@
+# Evaluates the example secrets file and runs the script of every kind
+# once. `apply` itself cannot run here, because it cannot reach a bunker
+# from inside a build. The container test covers that.
+{ pkgs, bunker }:
+let
+  inherit (pkgs) lib;
+  secrets = bunker.lib.evalSecrets { modules = [ ./secrets-example.nix ]; };
+
+  inherit (secrets) policy;
+  entries = lib.listToAttrs (map (e: lib.nameValuePair "${e.group}/${e.name}" e) secrets.secrets);
+
+  withoutPkgs =
+    (import ../.. {
+      pkgs = null;
+      inherit lib;
+    }).lib.evalSecrets
+      { modules = [ ./secrets-example.nix ]; };
+
+  conflict = bunker.lib.evalSecrets {
+    modules = [
+      ./secrets-example.nix
+      (
+        { kinds, lib, ... }:
+        {
+          hosts.web2.consumers.myapp.db-password = lib.mkForce (kinds.password { length = 16; });
+        }
+      )
+    ];
+  };
+  undeclared = bunker.lib.evalSecrets {
+    modules = [
+      ./secrets-example.nix
+      { groups.myapp.grants.ghost = "r"; }
+    ];
+  };
+  unnamed = bunker.lib.evalSecrets {
+    modules = [
+      ./secrets-example.nix
+      (
+        { config, ... }:
+        {
+          hosts.web1.consumers.sidecar.ca = config.shared.internal-ca;
+        }
+      )
+    ];
+  };
+  elsewhere = bunker.lib.evalSecrets {
+    inherit pkgs;
+    modules = [
+      ./secrets-example.nix
+      (
+        { mkKind, ... }:
+        {
+          groups.myapp.secrets.firmware-key = mkKind {
+            runtimeInputs = [
+              (pkgs.hello.overrideAttrs { meta.platforms = [ "riscv32-none" ]; })
+              (pkgs.hello.overrideAttrs { meta.broken = true; })
+            ];
+            script = "hello > $out/value";
+          };
+        }
+      )
+    ];
+  };
+  withSecret =
+    kind:
+    bunker.lib.evalSecrets {
+      modules = [
+        ./secrets-example.nix
+        ({ kinds, ... }: { groups.tokens.secrets.short = kind kinds; })
+      ];
+    };
+  fails = value: !(builtins.tryEval (builtins.deepSeq value value)).success;
+
+  check = name: ok: lib.assertMsg ok "secrets test failed: ${name}";
+
+  # Instances that read other instances have to run after them.
+  ordered = lib.sort (a: b: a.inputs == { } && b.inputs != { }) (
+    lib.filter (i: i ? script) secrets.secrets
+  );
+  target = i: output: if output == lib.head i.outputs then i.name else "${i.name}.${output}";
+in
+assert check "the policy can be evaluated without a package set" (withoutPkgs.policy == policy);
+assert check "an id file that does not exist yet gives an unknown id" (
+  policy.identities.web2.id == null
+);
+assert check "instances of a template unit are separate consumers" (
+  policy.hosts.web2.consumers ? "worker@a" && policy.hosts.web2.consumers ? "worker@b"
+);
+assert check "and share one secret" (lib.count (e: e.group == "worker") secrets.secrets == 1);
+assert check "a group that a secret is published to is declared" (
+  policy.groups.backup-keys.grants == { }
+);
+assert check "a secret that could be guessed is refused" (
+  lib.all (kind: fails (withSecret kind).policy) [
+    (kinds: kinds.password { length = 10; })
+    (kinds: kinds.passphrase { words = 4; })
+    (kinds: kinds.random { bytes = 7; })
+  ]
+);
+assert check "and one with 64 bits of entropy is not" (
+  lib.all (kind: !fails (withSecret kind).policy) [
+    (kinds: kinds.password { length = 11; })
+    (kinds: kinds.passphrase { words = 5; })
+    (kinds: kinds.random { bytes = 8; })
+  ]
+);
+assert check "publish" (
+  entries."host-web1/backup.service/age".publish == {
+    public-key = "backup-keys/web1";
+  }
+);
+assert check "every output of an input is passed on" (
+  entries."nginx/tls".inputs == {
+    ca = "shared/internal-ca";
+    "ca.cert" = "shared/internal-ca.cert";
+  }
+);
+assert check "rotate" (entries."myapp/db-password".rotate == "90d");
+assert check "an external secret is only named" (
+  entries."legacy/token" == {
+    group = "legacy";
+    name = "token";
+  }
+);
+assert check "a second unit loads an instance from where it is stored" (
+  policy.hosts.web1.consumers.sidecar == [
+    "db-password@myapp"
+    "ssh.public-key@backup"
+    "token@tokens"
+  ]
+  && !entries ? "sidecar/db-password"
+);
+assert check "a secret can be declared in a group" (
+  entries ? "tokens/token" && policy.groups.tokens.grants == { }
+);
+assert check "a second unit has to name the group" (
+  fails unnamed.policy.hosts.web1.consumers.sidecar
+);
+assert check "an external secret can be an input" (
+  entries."legacy/env".inputs == { token = "legacy/token"; }
+);
+assert check "the needs of a host are the secrets its units load, each once" (
+  lib.all (path: entries ? ${path}) secrets.needs.web1
+  &&
+    lib.subtractLists secrets.needs.web1 [
+      "host-web1/backup.service/age"
+      "myapp/db-password"
+      "tokens/token"
+      "shared/internal-ca"
+    ] == [ "shared/internal-ca" ]
+  && lib.unique secrets.needs.web1 == secrets.needs.web1
+  && withoutPkgs.needs == secrets.needs
+);
+assert check "a secret whose tools do not exist on this platform does not break the file" (
+  let
+    script =
+      builtins.readFile
+        (lib.findFirst (e: e.name == "firmware-key") null elsewhere.secrets).script;
+  in
+  lib.hasInfix "cannot be generated on ${pkgs.stdenv.hostPlatform.system}" script
+  && !lib.hasInfix "hello >" script
+);
+assert check "conflicting declarations are rejected" (fails (map (i: i.name) conflict.secrets));
+assert check "undeclared identities are rejected" (fails undeclared.policy);
+pkgs.runCommand "bunker-secrets-test" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+  bunker=$PWD/bunker
+  mkdir -p bunker/legacy
+  echo by-hand > bunker/legacy/token
+  ${lib.concatMapStrings (i: ''
+    echo "generating ${i.group}/${i.name}"
+    work=$(mktemp -d)
+    mkdir "$work/in" "$work/out" "$work/prompts"
+    ${lib.concatStrings (
+      lib.mapAttrsToList (name: path: ''
+        cp "$bunker/${path}" "$work/in/${name}"
+      '') i.inputs
+    )}
+    ${lib.concatMapStrings (p: ''
+      echo typed-in > "$work/prompts/${p.name}"
+    '') i.prompts}
+    (cd "$work" && in=$work/in out=$work/out prompts=$work/prompts ${i.script})
+    mkdir -p "$(dirname "$bunker/${i.group}/${i.name}")"
+    ${lib.concatMapStrings (output: ''
+      test -s "$work/out/${output}"
+      cp "$work/out/${output}" "$bunker/${i.group}/${target i output}"
+    '') i.outputs}
+  '') ordered}
+
+  test "$(wc -c < bunker/myapp/db-password)" -eq 24
+  test "$(cat bunker/postfix/smtp-pass)" = typed-in
+  test "$(tr -cd - < bunker/admin/password | wc -c)" -eq 5
+  grep -q '^\$y\$' bunker/login/hash
+  grep -q '^DB_PASSWORD=.\{24\}$' bunker/myapp/env
+  test "$(wc -c < bunker/host-web1/vpn.service/key.public-key)" -eq 45
+  grep -q 'PRIVATE KEY' bunker/sso/issuer-key
+  grep -q '^admin:' bunker/nginx/htpasswd
+  test "$(cat bunker/legacy/env)" = TOKEN=by-hand
+
+  openssl verify -CAfile bunker/shared/internal-ca.cert bunker/nginx/tls.cert
+  openssl x509 -in bunker/nginx/tls.cert -noout -ext subjectAltName | grep -q www.internal
+  touch $out
+''

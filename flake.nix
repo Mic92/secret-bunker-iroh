@@ -47,6 +47,15 @@
           inherit (bunker.packages) bunker-creds;
         });
 
-      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; }) nixosModules;
+      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; }) nixosModules lib;
+
+      checks.x86_64-linux =
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          bunker = import ./. { inherit pkgs; };
+        in
+        {
+          secrets = import ./nix/tests/secrets.nix { inherit pkgs bunker; };
+        };
     };
 }
