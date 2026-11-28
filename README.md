@@ -330,6 +330,25 @@ Full docs — CRD reference, identity provisioning and rotation runbooks,
 config flags, metrics, and deletion/access-loss semantics — are in
 [`operator/README.md`](operator/README.md).
 
+## systemd credentials
+
+On hosts that run systemd, [bunker-creds](bunker-creds/README.md) makes
+bunker secrets available to units as credentials. A unit asks for one with
+`LoadCredential=name:/run/bunker-creds.sock` and does not need an identity
+of its own. The daemon answers from a local replica, so units can start
+while the bunker is unreachable. When a secret changes, it restarts the
+units that use it.
+
+## Declarative secrets
+
+With more than a few hosts it is easier to keep identities, groups, grants
+and secret values in files than to set them up by hand.
+`secret-bunker-iroh apply` brings the bunker in line with one JSON file.
+It sets up access and creates and rotates secret values with scripts. A
+Nix library can produce that file from one description of your hosts and
+their credentials. All of this is
+described in [docs/secrets.md](docs/secrets.md).
+
 ## Disaster recovery
 
 If the operational key is compromised or lost, take the service down and
