@@ -1,0 +1,22 @@
+[package]
+name = "bunker-creds"
+version = "0.1.4"
+edition = "2024"
+rust-version = "1.91"
+license = "AGPL-3.0-or-later"
+description = "Serve a secret-bunker replica mirror to systemd units via LoadCredential="
+
+[dependencies]
+secret-bunker-iroh = { path = ".." }
+anyhow = "1"
+sd-notify = { version = "0.5", features = ["fdstore"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+zeroize = "1"
+
+[dev-dependencies]
+age = "0.11"
+iroh = "1"
+rustix = { version = "1", features = ["net", "process"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

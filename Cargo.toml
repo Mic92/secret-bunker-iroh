@@ -8,7 +8,7 @@ description = "Secrets bunker over iroh: p2p QUIC transport, EndpointId ACLs, ag
 repository = "https://github.com/fables-for-robots/secret-bunker-iroh"
 
 [workspace]
-members = ["operator"]
+members = ["operator", "bunker-creds"]
 resolver = "3"
 
 [dependencies]
