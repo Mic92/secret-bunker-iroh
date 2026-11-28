@@ -2926,3 +2926,65 @@ async fn replica_fetches_large_groups_in_chunks() {
     admin.close().await;
     router.shutdown().await.unwrap();
 }
+
+/// A replica that is restarted serves the secrets it already has on disk,
+/// even if it cannot reach the bunker. A host must be able to boot while
+/// the bunker is down.
+#[tokio::test]
+async fn replica_warm_start_serves_without_authoritative() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, addr, admin, secret) = granted_replica_fixture(dir.path(), &["g1"]).await;
+    let (replica, ep) = spawn_replica(dir.path(), secret.clone(), &addr).await;
+    await_last_synced(&replica).await;
+    replica.shutdown().await;
+    ep.close().await;
+    admin.close().await;
+    router.shutdown().await.unwrap();
+
+    let (replica, ep) = spawn_replica(dir.path(), secret, &addr).await;
+    assert_eq!(&*replica.get("g1", "s").unwrap(), b"v");
+    let status = replica.status();
+    assert_eq!(status.groups, vec!["g1".to_string()]);
+    assert!(status.last_synced.is_none() && !status.connected);
+
+    replica.shutdown().await;
+    ep.close().await;
+}
+
+/// The status shows when the bunker does not know the replica's key. This
+/// lets an operator tell a missing registration from a network problem.
+#[tokio::test]
+async fn replica_status_reports_denied_handshake() {
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (router, addr, admin, _) = granted_replica_fixture(dir.path(), &["g1"]).await;
+    let stranger = SecretKey::generate();
+    let (replica, ep) = spawn_replica(dir.path(), stranger.clone(), &addr).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !replica.status().denied {
+        assert!(Instant::now() < deadline, "never denied");
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!replica.status().connected);
+
+    assert_eq!(
+        admin
+            .request(&Request::AddIdentity {
+                name: "late".into(),
+                endpoint_id: stranger.public().to_string(),
+                service_admin: false,
+            })
+            .await
+            .unwrap(),
+        Response::Ok
+    );
+    await_last_synced(&replica).await;
+    assert!(!replica.status().denied);
+
+    replica.shutdown().await;
+    ep.close().await;
+    admin.close().await;
+    router.shutdown().await.unwrap();
+}

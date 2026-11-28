@@ -68,6 +68,10 @@ pub enum ReplicaEvent {
 #[derive(Debug, Clone)]
 pub struct SyncStatus {
     pub connected: bool,
+    /// True if the bunker refused the last connection attempt because it
+    /// does not know this replica's key. Reset on the next successful
+    /// connection.
+    pub denied: bool,
     pub last_synced: Option<SystemTime>,
     pub groups: Vec<String>,
     pub authoritative: EndpointId,
@@ -75,6 +79,7 @@ pub struct SyncStatus {
 
 struct StatusInner {
     connected: bool,
+    denied: bool,
     last_synced: Option<SystemTime>,
 }
 
@@ -200,9 +205,9 @@ impl Replica {
     }
 
     pub fn status(&self) -> SyncStatus {
-        let (connected, last_synced) = {
+        let (connected, denied, last_synced) = {
             let status = self.inner.lock_status();
-            (status.connected, status.last_synced)
+            (status.connected, status.denied, status.last_synced)
         };
         let groups = self
             .inner
@@ -211,6 +216,7 @@ impl Replica {
             .unwrap_or_default();
         SyncStatus {
             connected,
+            denied,
             last_synced,
             groups,
             authoritative: self.inner.authoritative,
@@ -511,6 +517,7 @@ impl ReplicaBuilder {
             events,
             status: Mutex::new(StatusInner {
                 connected: false,
+                denied: false,
                 last_synced: None,
             }),
             authoritative,
@@ -697,6 +704,7 @@ async fn run_session(
             // registered (or holds no identity row) upstream. Anything
             // else means the session is live.
             if matches!(msg, SyncMessage::SyncDenied) {
+                inner.lock_status().denied = true;
                 bail!(
                     "authoritative node denied sync — is this replica's identity \
                      registered with a read grant?"
@@ -1041,6 +1049,7 @@ fn drop_group_and_gc(inner: &ReplicaInner, name: &str) -> Result<()> {
 fn set_connected(inner: &ReplicaInner, conn: &Connection) {
     let flipped = {
         let mut status = inner.lock_status();
+        status.denied = false;
         !std::mem::replace(&mut status.connected, true)
     };
     if flipped {
