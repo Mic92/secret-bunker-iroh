@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use crate::proto::SecretMeta;
 use crate::sync::{AclEntry, FetchedSecret, GroupSyncState};
 
 pub const PERM_READ: u8 = 1;
@@ -1339,6 +1340,22 @@ impl Store {
         )?;
         let rows = stmt.query_map([group_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn list_secrets_meta(&self, group_id: i64) -> Result<Vec<SecretMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.name, s.current_version, sv.created_at FROM secret s
+             JOIN secret_version sv ON sv.secret_id = s.id AND sv.version = s.current_version
+             WHERE s.group_id = ?1 ORDER BY s.name",
+        )?;
+        let rows = stmt.query_map([group_id], |r| {
+            Ok(SecretMeta {
+                name: r.get(0)?,
+                version: r.get::<_, i64>(1)? as u64,
+                updated_at: r.get(2)?,
+            })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }

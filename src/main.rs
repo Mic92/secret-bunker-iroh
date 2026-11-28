@@ -1071,6 +1071,11 @@ async fn main() -> Result<()> {
                         println!("{name}\tv{version}");
                     }
                 }
+                Response::Meta(meta) => {
+                    for m in meta {
+                        println!("{}\tv{}\t{}", m.name, m.version, m.updated_at);
+                    }
+                }
                 Response::Groups {
                     service_admin,
                     groups,

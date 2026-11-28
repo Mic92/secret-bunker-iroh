@@ -141,6 +141,7 @@ mutating one can produce `ReadOnlyReplica` (section 7).
 | `Put` | `write` | `Version`, `VersionConflict` |
 | `Delete` | `write` | `Ok`, `VersionConflict` |
 | `List` | `read` | `Names` |
+| `ListMeta` | `read` | `Meta` |
 
 ```
 {"Get":    {"group": "prod", "name": "db"}}
@@ -148,7 +149,12 @@ mutating one can produce `ReadOnlyReplica` (section 7).
             "expected_version": 3}}
 {"Delete": {"group": "prod", "name": "db", "expected_version": 4}}
 {"List":   {"group": "prod"}}
+{"ListMeta": {"group": "prod"}}
 ```
+
+`ListMeta` returns the same entries as `List` and adds `updated_at`: the
+time the current version was written, in seconds since the Unix epoch.
+Older servers do not know this request and answer `Denied`.
 
 Writes are compare-and-set: `expected_version` must equal the secret's
 current version, with `0` meaning "create; must not exist yet". On
@@ -222,6 +228,8 @@ one cannot be administered over the wire.
 {"Version":         {"version": 5}}
 {"VersionConflict": {"current": 4}}
 {"Names":           [["api-token", 2], ["db-password", 4]]}
+{"Meta":            [{"name": "db-password", "version": 4,
+                      "updated_at": 1700000000}]}
 {"Identities":      [{"name": "admin",
                       "endpoint_id": "c535…(hex)…b2c1",
                       "service_admin": true}]}
@@ -270,8 +278,8 @@ the authoritative node is down.
 
 Replicas differ from the authoritative node in four documented ways:
 
-- **Read path only.** `Get`, `List`, `ListGroups`, `GroupAcl` and
-  `ListIdentityNames` are answered from the mirror. `Get` returns
+- **Read path only.** `Get`, `List`, `ListMeta`, `ListGroups`, `GroupAcl`
+  and `ListIdentityNames` are answered from the mirror. `Get` returns
   plaintext, decrypted locally with the replica's own key.
 - **Authorization is the synced ACL and nothing else.** A replica never
   consults the service-admin flag: no identity row in a mirror ever has

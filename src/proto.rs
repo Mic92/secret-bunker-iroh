@@ -41,6 +41,12 @@ pub enum Request {
     List {
         group: String,
     },
+    /// Like `List`, but also returns when each secret was last written.
+    /// This is a separate request because existing clients cannot parse
+    /// a `Names` reply with an extra field.
+    ListMeta {
+        group: String,
+    },
     CreateGroup {
         name: String,
     },
@@ -95,6 +101,7 @@ impl Request {
             | Request::Put { group, name, .. }
             | Request::Delete { group, name, .. } => &[group, name],
             Request::List { group }
+            | Request::ListMeta { group }
             | Request::RotateDek { group }
             | Request::GroupAcl { group }
             | Request::ListIdentityNames { group } => &[group],
@@ -117,6 +124,7 @@ impl Request {
             Request::Put { .. } => "put",
             Request::Delete { .. } => "delete",
             Request::List { .. } => "list",
+            Request::ListMeta { .. } => "list-meta",
             Request::CreateGroup { .. } => "create-group",
             Request::AddIdentity { .. } => "add-identity",
             Request::RemoveIdentity { .. } => "remove-identity",
@@ -137,6 +145,7 @@ impl Request {
             | Request::Put { group, name, .. }
             | Request::Delete { group, name, .. } => format!("{group}/{name}"),
             Request::List { group }
+            | Request::ListMeta { group }
             | Request::RotateDek { group }
             | Request::GroupAcl { group }
             | Request::ListIdentityNames { group } => group.clone(),
@@ -172,6 +181,8 @@ pub enum Response {
         current: u64,
     },
     Names(Vec<(String, u64)>),
+    /// Reply to `ListMeta`.
+    Meta(Vec<SecretMeta>),
     Identities(Vec<IdentityInfo>),
     /// Reply to ListGroups: the caller's role plus the groups it can see,
     /// each with the caller's own permission bitmask on it.
@@ -194,6 +205,15 @@ pub enum Response {
     ReadOnlyReplica {
         authoritative: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecretMeta {
+    pub name: String,
+    pub version: u64,
+    /// Time the current version was written, in seconds since the Unix
+    /// epoch.
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -301,6 +321,19 @@ mod tests {
             (
                 encode(&Response::IdentityNames(vec!["a".into()])).unwrap(),
                 "a16d4964656e746974794e616d6573816161",
+            ),
+            (
+                encode(&Request::ListMeta { group: "g".into() }).unwrap(),
+                "a1684c6973744d657461a16567726f75706167",
+            ),
+            (
+                encode(&Response::Meta(vec![SecretMeta {
+                    name: "a".into(),
+                    version: 2,
+                    updated_at: 1_700_000_000,
+                }]))
+                .unwrap(),
+                "a1644d65746181a3646e616d6561616776657273696f6e026a757064617465645f61741a6553f100",
             ),
             (encode(&Response::Denied).unwrap(), "6644656e696564"),
             (

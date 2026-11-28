@@ -2988,3 +2988,30 @@ async fn replica_status_reports_denied_handshake() {
     admin.close().await;
     router.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn list_meta_reports_last_write_time() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (router, _, admin, _) = granted_replica_fixture(dir.path(), &["g1"]).await;
+    put(&admin, "g1", "s", b"v2", 1).await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    match admin
+        .request(&Request::ListMeta { group: "g1".into() })
+        .await
+        .unwrap()
+    {
+        Response::Meta(meta) => {
+            assert_eq!(meta.len(), 1);
+            assert_eq!((meta[0].name.as_str(), meta[0].version), ("s", 2));
+            assert!((now - meta[0].updated_at).abs() < 60);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    admin.close().await;
+    router.shutdown().await.unwrap();
+}

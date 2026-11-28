@@ -360,6 +360,7 @@ fn dispatch(inner: &ReplicaInner, store: &Store, remote: &str, req: &Request) ->
             false,
         ),
         Request::List { group } => server::list(store, &ident, group, false),
+        Request::ListMeta { group } => server::list_meta(store, &ident, group, false),
         Request::ListGroups => server::list_groups_explicit(store, &ident),
         Request::GroupAcl { group } => server::group_acl(store, &ident, group, false),
         Request::ListIdentityNames { group } => {

@@ -249,6 +249,7 @@ impl Bunker {
             // (the service-admin flag carries no explicit-read scope).
             Request::Get { .. }
             | Request::List { .. }
+            | Request::ListMeta { .. }
             | Request::ListGroups
             | Request::GroupAcl { .. }
             | Request::ListIdentities
@@ -291,6 +292,7 @@ impl Bunker {
                 expected_version,
             } => Self::delete(store, &ident, group, name, *expected_version),
             Request::List { group } => list(store, &ident, group, ident.service_admin),
+            Request::ListMeta { group } => list_meta(store, &ident, group, ident.service_admin),
             Request::CreateGroup { name } => Self::create_group(inner, store, &ident, name),
             Request::AddIdentity {
                 name,
@@ -927,6 +929,28 @@ pub(crate) fn list(store: &Store, ident: &Identity, group: &str, implicit_admin:
     };
     match store.list_secrets(group_id) {
         Ok(names) => Response::Names(names),
+        Err(err) => {
+            tracing::error!(%err, group, "failed to list secrets");
+            Response::Failed {
+                reason: "internal error".into(),
+            }
+        }
+    }
+}
+
+/// Lists a group's secrets with their last-write time. Requires read
+/// permission on the group.
+pub(crate) fn list_meta(
+    store: &Store,
+    ident: &Identity,
+    group: &str,
+    implicit_admin: bool,
+) -> Response {
+    let Some(group_id) = authorize_group(store, ident, group, PERM_READ, implicit_admin) else {
+        return Response::Denied;
+    };
+    match store.list_secrets_meta(group_id) {
+        Ok(meta) => Response::Meta(meta),
         Err(err) => {
             tracing::error!(%err, group, "failed to list secrets");
             Response::Failed {
