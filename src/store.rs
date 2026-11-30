@@ -2594,7 +2594,7 @@ mod tests {
         assert_eq!(s.list_secrets(gid).unwrap(), vec![]);
         assert_eq!(version_row_count(&s, gid, "tok"), 0);
         assert!(s.dek_wrap(gid, 1, "myid").unwrap().is_none());
-        assert_eq!(s.dek_versions(gid).unwrap(), vec![]);
+        assert_eq!(s.dek_versions(gid).unwrap(), Vec::<u64>::new());
         assert_eq!(s.group_acl_entries(gid).unwrap(), vec![]);
         // The identity survives: it still holds a row in the other group.
         assert!(s.identity_by_name("alice").unwrap().is_some());

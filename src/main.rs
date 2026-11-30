@@ -9,9 +9,11 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 
+use secret_bunker_iroh::apply;
 use secret_bunker_iroh::client::Client;
 use secret_bunker_iroh::keys::KeyRole;
 use secret_bunker_iroh::proto::{Request, Response};
+use secret_bunker_iroh::secrets_file::{SecretPath, SecretsFile};
 use secret_bunker_iroh::server::Bunker;
 use secret_bunker_iroh::store::{
     AuditVerification, PERM_ADMIN, PERM_READ, PERM_WRITE, RECIPIENT_BACKUP, RECIPIENT_OPERATIONAL,
@@ -143,6 +145,47 @@ enum Cmd {
         /// discovery resolves the EndpointId.
         #[arg(long)]
         server_addr: Vec<SocketAddr>,
+    },
+    /// Make a bunker match a secrets file: identities, groups and grants
+    /// first, then the secret values that are missing or due.
+    ///
+    /// Needs a service-admin key that can read and write the groups.
+    /// Prints the changes and applies them.
+    Apply {
+        /// This client's endpoint key file. Defaults to the XDG data dir.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The secrets file (JSON). It also names the bunker.
+        #[arg(long)]
+        file: PathBuf,
+        /// Print the changes without applying them. Exits with status 2
+        /// if there are any.
+        #[arg(long)]
+        dry_run: bool,
+        /// Remove identities that the file does not list, and secrets
+        /// that it does not account for in the groups it mentions.
+        #[arg(long)]
+        prune: bool,
+        /// Also regenerate secrets older than their `rotate` age.
+        #[arg(long)]
+        rotate_due: bool,
+        /// Regenerate this secret (`group/name`) and everything that
+        /// uses it as input. Repeatable.
+        #[arg(long, value_name = "GROUP/NAME")]
+        regenerate: Vec<SecretPath>,
+        /// Fail instead of asking for values that a person has to type
+        /// in.
+        #[arg(long)]
+        no_prompt: bool,
+        /// Run generator scripts directly instead of in a bubblewrap
+        /// sandbox.
+        #[arg(long)]
+        no_sandbox: bool,
+        /// Print on stdout which secrets were generated, are missing,
+        /// wait for missing ones, failed or were deleted. The lines for
+        /// people go to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Talk to a bunker.
     Client {
@@ -960,6 +1003,47 @@ async fn main() -> Result<()> {
                 secret_bunker_iroh::tui::run(handle, client, my_id)
             })
             .await??;
+        }
+        Cmd::Apply {
+            key,
+            file,
+            dry_run,
+            prune,
+            rotate_due,
+            regenerate,
+            no_prompt,
+            no_sandbox,
+            json,
+        } => {
+            let file = SecretsFile::load(&file)?;
+            let options = apply::Options {
+                dry_run,
+                prune,
+                rotate_due,
+                regenerate,
+                no_prompt,
+                no_sandbox,
+                json,
+            };
+            let secret = resolve_endpoint_key(key, KeyRole::Client)?;
+            let own = secret.public();
+            let addrs = file.bunker.addr.iter().copied().map(TransportAddr::Ip);
+            let addr = EndpointAddr::from_parts(file.bunker.id.0, addrs);
+            let client = Client::connect(secret, addr).await?;
+            let result = apply::run(&client, &own, &file, &options).await;
+            client.close().await;
+            let outcome = result?;
+            if json {
+                println!("{}", serde_json::to_string(&outcome.report())?);
+            }
+            if !outcome.failed.is_empty() {
+                std::process::exit(1);
+            }
+            if !outcome.changed() {
+                options.say("nothing to change");
+            } else if dry_run {
+                std::process::exit(2);
+            }
         }
         Cmd::Client {
             key,

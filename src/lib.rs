@@ -1,4 +1,5 @@
 pub mod agebridge;
+pub mod apply;
 pub mod client;
 mod connlog;
 pub mod crypto;
@@ -6,6 +7,7 @@ pub mod keys;
 pub mod proto;
 pub mod relayhealth;
 pub mod replica;
+pub mod secrets_file;
 pub mod serveloop;
 pub mod server;
 pub mod servers;
