@@ -499,12 +499,25 @@ impl ReplicaBuilder {
                 (ep, false)
             }
             None => {
-                let ep = Endpoint::builder(presets::N0)
-                    .secret_key(secret)
+                let with_mdns = Endpoint::builder(presets::N0)
+                    .secret_key(secret.clone())
                     .address_lookup(MdnsAddressLookup::builder().advertise(false))
                     .bind()
-                    .await
-                    .context("binding replica endpoint")?;
+                    .await;
+                // mDNS cannot be set up before the network is, for
+                // example early at boot. The mirror can be served without
+                // it, and the other lookups still find the bunker later.
+                let ep = match with_mdns {
+                    Ok(ep) => ep,
+                    Err(err) => {
+                        tracing::warn!(%err, "binding without mDNS lookup");
+                        Endpoint::builder(presets::N0)
+                            .secret_key(secret)
+                            .bind()
+                            .await
+                            .context("binding replica endpoint")?
+                    }
+                };
                 (ep, true)
             }
         };
