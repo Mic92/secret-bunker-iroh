@@ -15,6 +15,7 @@
 use std::future::{Future, pending};
 use std::io;
 use std::os::fd::AsFd as _;
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::SocketAddr;
 use std::sync::Arc;
@@ -248,7 +249,13 @@ async fn closed(stream: &UnixStream) {
     }
 }
 
+/// systemd names the unit and the credential in the abstract address it
+/// connects from. Only Linux has such addresses.
 fn peer_of(stream: &UnixStream) -> Option<Peer> {
     let addr: SocketAddr = stream.peer_addr().ok()?.into();
-    convention::parse_peer(addr.as_abstract_name()?)
+    #[cfg(target_os = "linux")]
+    let name = addr.as_abstract_name();
+    #[cfg(not(target_os = "linux"))]
+    let name = addr.as_pathname().and(None::<&[u8]>);
+    convention::parse_peer(name?)
 }

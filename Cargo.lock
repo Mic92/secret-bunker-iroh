@@ -522,12 +522,14 @@ dependencies = [
  "rustix",
  "sd-notify",
  "secret-bunker-iroh",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",
+ "uzers",
  "zbus",
  "zeroize",
 ]
@@ -5891,6 +5893,15 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uzers"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b8275fb1afee25b4111d2dc8b5c505dbbc4afd0b990cb96deb2d88bff8be18d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

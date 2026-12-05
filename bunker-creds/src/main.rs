@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use bunker_creds::convention::{self, Peer};
+use bunker_creds::files::{self, Writer};
+use bunker_creds::identity;
 use bunker_creds::lookup::{Delivered, UnitGroups as _};
 use bunker_creds::mirror::discard_if_foreign;
 use bunker_creds::restart::{Bridge, UnitManager, Units};
@@ -59,6 +61,14 @@ enum Cmd {
         /// instead of discovery.
         #[arg(long, env = "BUNKER_ADDR", value_delimiter = ',')]
         addr: Vec<String>,
+        /// Also keep the files listed in this JSON file equal to their
+        /// secrets. Without a socket from systemd this is all it does.
+        #[arg(long)]
+        files: Option<PathBuf>,
+        /// The name secrets of this host are stored under, instead of
+        /// the hostname.
+        #[arg(long, env = "BUNKER_HOST")]
+        host: Option<String>,
     },
     /// Create this host's identity, sealed with systemd-creds. A key
     /// found as identity.key in the state directory is used instead.
@@ -109,8 +119,9 @@ fn notify(state: &[NotifyState]) {
 }
 
 /// Takes over the listening socket from systemd socket activation, and
-/// the requests that were waiting when the daemon last stopped.
-fn adopt_sockets() -> Result<(UnixListener, Vec<UnixStream>)> {
+/// the requests that were waiting when the daemon last stopped. Returns
+/// `None` when systemd passed nothing.
+fn adopt_sockets() -> Result<Option<(UnixListener, Vec<UnixStream>)>> {
     let mut listener = None;
     let mut requests = Vec::new();
     for (fd, name) in sd_notify::listen_fds_with_names().context("reading LISTEN_FDS")? {
@@ -130,9 +141,7 @@ fn adopt_sockets() -> Result<(UnixListener, Vec<UnixStream>)> {
             );
         }
     }
-    let listener =
-        listener.context("no socket from systemd (LISTEN_FDS); start via bunker-creds.socket")?;
-    Ok((listener, requests))
+    Ok(listener.map(|listener| (listener, requests)))
 }
 
 fn write_endpoint_id(dir: &Path, id: &EndpointId) -> Result<()> {
@@ -190,64 +199,84 @@ async fn start_replica(
     builder.spawn().await
 }
 
-async fn serve(bunker: EndpointId, addrs: Vec<String>) -> Result<()> {
+async fn serve(
+    bunker: EndpointId,
+    addrs: Vec<String>,
+    files: Option<PathBuf>,
+    host: Option<String>,
+) -> Result<()> {
     let addrs = parse_addrs(&addrs)?;
-    let (listener, requests) = adopt_sockets()?;
-    let socket = listener
-        .local_addr()?
-        .as_pathname()
-        .context("the credential socket must be a filesystem socket")?
-        .to_str()
-        .context("socket path is not UTF-8")?
-        .to_owned();
-    let creds = env::var_os("CREDENTIALS_DIRECTORY").context("CREDENTIALS_DIRECTORY is not set")?;
-    let secret = load_endpoint_key(&Path::new(&creds).join("identity.key"))?;
-    let own = secret.public();
+    let sockets = adopt_sockets()?;
+    let files = files.as_deref().map(files::load).transpose()?;
+    ensure!(
+        sockets.is_some() || files.is_some(),
+        "nothing to serve: no socket from systemd (start via bunker-creds.socket) and no --files"
+    );
     let state = state_dir()?;
+    let secret = identity::load(&state)?;
+    let own = secret.public();
     write_endpoint_id(&state, &own)?;
-    let host = hostname()?;
+    let host = host.map_or_else(hostname, Ok)?;
 
     let replica = Arc::new(start_replica(&state, secret, bunker, addrs).await?);
     tracing::info!(%own, %bunker, host, "mirroring");
 
-    let stats = Arc::new(Stats::default());
-    let delivered = Arc::<Delivered>::default();
-    let systemd = Systemd::connect()
-        .await
-        .inspect_err(|err| {
-            tracing::error!(
-                err = format!("{err:#}"),
-                "units will not be restarted on change"
-            );
-        })
-        .ok();
-    let bridge = match systemd.clone() {
-        Some(systemd) => Some(Bridge::new(
-            replica.clone(),
-            systemd,
-            host.clone(),
-            socket,
-            delivered.clone(),
-        )?),
-        None => None,
-    };
-    // Start the bridge before serving requests. Otherwise a change could
-    // arrive after a unit got its credential but before we listen for
-    // changes.
-    let bridge = bridge.map(|bridge| tokio::spawn(bridge.run(replica.subscribe())));
-
-    let mut server = Some((
-        listener,
-        requests,
-        Server {
+    let writer = files.map(|files| {
+        let writer = Writer {
             mirror: replica.clone(),
-            units: systemd,
-            host,
-            trust_uid: 0,
-            stats: stats.clone(),
-            delivered,
-        },
-    ));
+            host: host.clone(),
+            files,
+        };
+        tokio::spawn(writer.run(replica.subscribe()))
+    });
+
+    let stats = Arc::new(Stats::default());
+    let mut bridge = None;
+    let mut server = None;
+    if let Some((listener, requests)) = sockets {
+        let socket = listener
+            .local_addr()?
+            .as_pathname()
+            .context("the credential socket must be a filesystem socket")?
+            .to_str()
+            .context("socket path is not UTF-8")?
+            .to_owned();
+        let delivered = Arc::<Delivered>::default();
+        let systemd = Systemd::connect()
+            .await
+            .inspect_err(|err| {
+                tracing::error!(
+                    err = format!("{err:#}"),
+                    "units will not be restarted on change"
+                );
+            })
+            .ok();
+        // Start the bridge before serving requests. Otherwise a change
+        // could arrive after a unit got its credential but before we
+        // listen for changes.
+        if let Some(systemd) = systemd.clone() {
+            let changes = Bridge::new(
+                replica.clone(),
+                systemd,
+                host.clone(),
+                socket,
+                delivered.clone(),
+            )?;
+            bridge = Some(tokio::spawn(changes.run(replica.subscribe())));
+        }
+        server = Some((
+            listener,
+            requests,
+            Server {
+                mirror: replica.clone(),
+                units: systemd,
+                host,
+                trust_uid: 0,
+                stats: stats.clone(),
+                delivered,
+            },
+        ));
+    }
     // If the mirror already has data we can serve it without waiting for
     // the bunker. An empty mirror has to wait for the first sync, or for
     // the bunker to say that it does not know this host. On such a host
@@ -300,10 +329,10 @@ async fn serve(bunker: EndpointId, addrs: Vec<String>) -> Result<()> {
     if let Some(serving) = serving {
         serving.await?;
     }
-    if let Some(bridge) = bridge {
-        bridge.abort();
+    for task in [bridge, writer].into_iter().flatten() {
+        task.abort();
         // The error only says that the task was aborted.
-        drop(bridge.await);
+        drop(task.await);
     }
     let replica = Arc::into_inner(replica).context("the replica is still in use")?;
     replica.shutdown().await;
@@ -430,7 +459,12 @@ async fn print_grants(socket: String) -> Result<()> {
 async fn main() -> Result<()> {
     init_logging();
     match Cli::parse().cmd {
-        Cmd::Serve { bunker, addr } => serve(bunker, addr).await,
+        Cmd::Serve {
+            bunker,
+            addr,
+            files,
+            host,
+        } => serve(bunker, addr, files, host).await,
         Cmd::Keygen => keygen(),
         Cmd::Resolve { unit, cred } => resolve(unit, cred).await,
         Cmd::PrintGrants { socket } => print_grants(socket).await,
