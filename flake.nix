@@ -41,13 +41,11 @@
         in
         {
           inherit operator;
-          inherit (bunker.packages) secret-bunker-iroh;
+          inherit (bunker.packages) secret-bunker-iroh bunker-creds;
           default = bunker.packages.secret-bunker-iroh;
-        } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          inherit (bunker.packages) bunker-creds;
         });
 
-      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; }) nixosModules lib;
+      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; }) nixosModules darwinModules lib;
 
       checks.x86_64-linux =
         let
