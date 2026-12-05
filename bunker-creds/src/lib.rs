@@ -3,6 +3,8 @@
 //! replica of the bunker.
 
 pub mod convention;
+pub mod files;
+pub mod identity;
 pub mod lookup;
 pub mod mirror;
 pub mod restart;
