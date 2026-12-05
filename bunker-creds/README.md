@@ -296,6 +296,37 @@ A public value such as a CA certificate is sometimes needed when the configurati
 A switch to the configuration is then refused when the file differs from the secret. Whitespace at the end of either is ignored.
 A secret that the host does not have yet is reported and not compared. The host needs read access to the group, as for any credential with `@`.
 
+## macOS
+
+launchd cannot hand a credential to a service, so on a Mac every secret is a file. The daemon runs as `bunker-creds serve --files <list>` and keeps the files equal to their secrets.
+
+```nix
+{
+  imports = [ bunker.darwinModules.bunker-creds ];
+  services.bunker-creds = {
+    enable = true;
+    secrets = (bunker.lib.evalSecrets { modules = [ ./secrets.nix ]; }).policy;
+    files.myapp-env = {
+      owner = "myapp";
+      restartDaemons = [ "myapp" ];
+    };
+  };
+}
+```
+
+A file is looked up like the file of the same name on [NixOS](#secrets-as-files). A secrets file declares it as `hosts.<host>.consumers.bunker-file-myapp-env.value`, whichever system the host runs. `credential = "env@myapp"` reads the secret `env` in the group `myapp` instead.
+
+| Linux | macOS |
+|---|---|
+| a unit names its credentials | only `files` |
+| units are restarted or reloaded | `restartDaemons` restarts launchd daemons |
+| the key is sealed with `systemd-creds` | the key is sealed with the Secure Enclave |
+| `bunker-creds-keygen` can create the key | the key has to be placed |
+
+launchd cannot order a daemon after a file. A daemon that starts before its file is written fails once. `restartDaemons` starts it again when the file arrives, which also covers the first write after a boot.
+
+Place the key of the host as `/var/lib/bunker-creds/identity.key`, for example the one that [`provisionKey`](#create-the-key-before-installing) made. The daemon replaces it with `identity.sealed`, which only this Mac can open, and only from a launchd daemon: a root shell over ssh is refused by the enclave. A Mac without the enclave keeps the plain file. `sealIdentity = false` does the same on purpose.
+
 ## Commands
 
 ```
