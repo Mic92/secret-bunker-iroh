@@ -43,17 +43,23 @@ in
     // {
       pname = "bunker-creds";
       buildAndTestSubdir = "bunker-creds";
-      postInstall = ''
-        for unit in bunker-creds/systemd/*; do
-          install -Dm644 "$unit" -t "$out/lib/systemd/system"
-        done
-        substituteInPlace "$out"/lib/systemd/system/*.service \
-          --replace-fail @bindir@ "$out/bin"
-      '';
-      meta = {
-        mainProgram = "bunker-creds";
-        platforms = lib.platforms.linux;
-      };
+      nativeBuildInputs =
+        common.nativeBuildInputs ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.swift;
+      postInstall =
+        if pkgs.stdenv.hostPlatform.isDarwin then
+          ''
+            mkdir -p "$out/libexec"
+            swiftc -O bunker-creds/macos/seal.swift -o "$out/libexec/bunker-creds-seal"
+          ''
+        else
+          ''
+            for unit in bunker-creds/systemd/*; do
+              install -Dm644 "$unit" -t "$out/lib/systemd/system"
+            done
+            substituteInPlace "$out"/lib/systemd/system/*.service \
+              --replace-fail @bindir@ "$out/bin"
+          '';
+      meta.mainProgram = "bunker-creds";
     }
   );
 }

@@ -17,10 +17,13 @@ in
     bunker = import ./nix/modules/bunker.nix { inherit packagesFor; };
   };
 
+  darwinModules.bunker-creds = import ./nix/modules/bunker-creds-darwin.nix { inherit packagesFor; };
+
   lib = {
     inherit (secrets) mkKind;
     # Without a package set only `policy` can be evaluated.
-    evalSecrets = args: secrets.evalSecrets (lib.optionalAttrs (pkgs != null) { inherit pkgs; } // args);
+    evalSecrets =
+      args: secrets.evalSecrets (lib.optionalAttrs (pkgs != null) { inherit pkgs; } // args);
     secretsApps = import ./nix/secrets/apps.nix {
       inherit (secrets) evalSecrets;
       inherit packagesFor;
