@@ -12,7 +12,17 @@ let
   # A unit that this configuration does not start itself comes from a
   # package, a template or a program that writes units at run time. A
   # unit file written for it would hide the real one.
-  extend = unit: lib.mkIf (!(config.systemd.services.${unit}.serviceConfig ? ExecStart)) "asDropin";
+  # The drop-in must not carry the default PATH either: it would replace
+  # the PATH of the real unit.
+  extend =
+    unit:
+    let
+      foreign = !(config.systemd.services.${unit}.serviceConfig ? ExecStart);
+    in
+    {
+      overrideStrategy = lib.mkIf foreign "asDropin";
+      enableDefaultPath = lib.mkIf foreign false;
+    };
   printCredential = pkgs.writeShellScript "print-credential" ''
     exec ${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/$1"
   '';
@@ -258,18 +268,25 @@ in
         '';
       })
       {
-        systemd.services = lib.mapAttrs (unit: creds: {
-          overrideStrategy = extend unit;
-          wants = [ "bunker-creds.socket" ];
-          after = [ "bunker-creds.socket" ];
-          serviceConfig.LoadCredential = map (cred: "${cred}:${socket}") creds;
-        }) cfg.consumers;
+        systemd.services = lib.mapAttrs (
+          unit: creds:
+          extend unit
+          // {
+            wants = [ "bunker-creds.socket" ];
+            after = [ "bunker-creds.socket" ];
+            serviceConfig.LoadCredential = map (cred: "${cred}:${socket}") creds;
+          }
+        ) cfg.consumers;
       }
       {
-        systemd.services = lib.mapAttrs (unit: { group }: {
-          overrideStrategy = extend unit;
-          serviceConfig.SetCredential = [ "bunker-group:${group}" ];
-        }) cfg.units;
+        systemd.services = lib.mapAttrs (
+          unit:
+          { group }:
+          extend unit
+          // {
+            serviceConfig.SetCredential = [ "bunker-group:${group}" ];
+          }
+        ) cfg.units;
       }
       {
         services.bunker-creds.consumers = lib.mapAttrs' (
@@ -307,12 +324,15 @@ in
                 '';
               };
             }
-            // lib.genAttrs file.restartUnits (unit: {
-              overrideStrategy = extend unit;
-              wants = [ writer ];
-              after = [ writer ];
-              partOf = [ writer ];
-            })
+            // lib.genAttrs file.restartUnits (
+              unit:
+              extend unit
+              // {
+                wants = [ writer ];
+                after = [ writer ];
+                partOf = [ writer ];
+              }
+            )
           ) cfg.files
         );
       }

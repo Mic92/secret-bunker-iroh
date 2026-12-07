@@ -283,12 +283,13 @@ in
 
     with subtest("a unit that is installed at run time keeps its unit file"):
         web1.succeed(
-            "printf '[Service]\\nRuntimeDirectory=runtime\\nExecStart=/bin/sh -c \"cat $CREDENTIALS_DIRECTORY/pw@demo > /run/runtime/pw; exec sleep infinity\"\\n'"
+            "printf '[Service]\\nRuntimeDirectory=runtime\\nEnvironment=PATH=/run/current-system/sw/bin\\nExecStart=/bin/sh -c \"echo $PATH > /run/runtime/path; cat $CREDENTIALS_DIRECTORY/pw@demo > /run/runtime/pw; exec sleep infinity\"\\n'"
             " > /run/systemd/system/runtime.service",
             "systemctl daemon-reload",
             "systemctl start runtime.service",
         )
         assert web1.wait_until_succeeds("cat /run/runtime/pw") == first
+        assert web1.succeed("cat /run/runtime/path").strip() == "/run/current-system/sw/bin"
 
     with subtest("a host with a ready-made key needs no second step"):
         web2.start()
