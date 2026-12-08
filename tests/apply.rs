@@ -305,6 +305,28 @@ async fn reads_the_id_of_a_host_from_the_bunker() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_without_scripts_serves_a_dry_run() {
+    let f = fixture().await;
+    let script = f.script("pw", "echo secret > $out/value");
+    let entry = |script: Option<&str>| {
+        let mut entry = json!({ "group": "app", "name": "pw", "outputs": ["value"] });
+        if let Some(script) = script {
+            entry["script"] = json!(script);
+        }
+        json!({ "groups": { "app": {} }, "secrets": [entry] })
+    };
+
+    let planned = f.apply(&entry(None), dry_run()).await;
+    assert_eq!(generated(&planned), ["app/pw"]);
+    let run = f.apply(&entry(None), options()).await;
+    assert!(failed(&run)["app/pw"].contains("only serves a dry run"));
+
+    f.apply(&entry(Some(&script)), options()).await;
+    assert!(!f.apply(&entry(None), dry_run()).await.changed());
+    f.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn registers_a_host_whose_key_it_generates() {
     let f = fixture().await;
     let web1 = id();

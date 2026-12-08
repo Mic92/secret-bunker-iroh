@@ -142,7 +142,7 @@ results are stored.
 | `prompts` | Values that a person has to type in. |
 | `rotate` | The maximum age of the value. It is a number followed by `s`, `m`, `h`, `d`, `w` or `y`. |
 | `validation` | Any JSON value. The secret is generated again when it changes. Use it for settings that end up in the secret, such as the names in a certificate. |
-| `script` | The program to run. A relative path is taken relative to the secrets file. Leave it out for a secret that gets into the bunker by other means. |
+| `script` | The program to run. A relative path is taken relative to the secrets file. Leave it out for a secret that gets into the bunker by other means. If an entry has other fields but no script, `apply --dry-run` still tells whether the secret would be generated, and a real run fails for it. |
 
 `outputs` can be left out if the script writes a single file named `value`.
 

@@ -4,6 +4,8 @@
 #   policy  identities, hosts and grants as an attrset. It needs no
 #           package set, so a NixOS host can read it cheaply.
 #   file    derivation of the complete file, with the generators
+#   outline the file as an attrset, without the scripts. Evaluating it
+#           instantiates no package, and `apply --dry-run` can read it.
 #   needs   the secrets that the units of each host load, as `group/name`.
 #           With the report of `apply --json` it tells what a host lacks.
 { lib, packagesFor }:
@@ -140,13 +142,21 @@ let
         lib.concatMap withInputs (declared ++ hostKeys)
       );
       byPath = lib.groupBy (e: "${e.group}/${e.name}") entries;
-      secrets = lib.mapAttrsToList (
-        p: same:
-        if lib.all (e: e == lib.head same) same then
-          lib.head same
-        else
-          throw "bunker secrets: ${p} is declared several times with different arguments"
-      ) byPath;
+      # Comparing the scripts instantiates their packages, so the outline
+      # leaves them out before it compares.
+      secretsOf =
+        shown:
+        lib.mapAttrsToList (
+          p: same:
+          let
+            first = shown (lib.head same);
+          in
+          if lib.all (e: shown e == first) same then
+            first
+          else
+            throw "bunker secrets: ${p} is declared several times with different arguments"
+        ) byPath;
+      secrets = secretsOf lib.id;
 
       publishGroups = lib.concatMap (i: lib.attrValues i.publish) placed;
       groups =
@@ -209,6 +219,9 @@ let
           else
             throw "bunker secrets: no identity declared for: ${lib.concatStringsSep ", " undeclared}";
         inherit secrets;
+        outline = result.policy // {
+          secrets = secretsOf (e: removeAttrs e [ "script" ]);
+        };
         needs = lib.mapAttrs (
           host: h:
           lib.unique (

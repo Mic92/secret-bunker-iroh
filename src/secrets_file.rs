@@ -323,8 +323,10 @@ pub struct Generator {
     /// Describes what the script puts into the value besides its
     /// inputs. The secret is generated again when this changes.
     pub validation: Option<Value>,
-    /// Absolute path of the executable.
-    pub script: PathBuf,
+    /// Absolute path of the executable. A file can leave it out, for
+    /// example because looking the scripts up is slow. Such a file tells
+    /// what a run would generate, but cannot generate it.
+    pub script: Option<PathBuf>,
 }
 
 pub struct Target<'a> {
@@ -394,19 +396,16 @@ impl TryFrom<RawEntry> for Entry {
     type Error = Error;
     fn try_from(raw: RawEntry) -> Result<Self> {
         let path = SecretPath::new(raw.group, raw.name)?;
-        let Some(script) = raw.script else {
-            let only_names_a_secret = raw.outputs.is_none()
-                && raw.publish.is_empty()
-                && raw.inputs.is_empty()
-                && raw.prompts.is_empty()
-                && raw.rotate.is_none()
-                && raw.validation.is_none();
-            ensure!(
-                only_names_a_secret,
-                "{path} has no script, so it can only have a group and a name"
-            );
+        let only_names_a_secret = raw.script.is_none()
+            && raw.outputs.is_none()
+            && raw.publish.is_empty()
+            && raw.inputs.is_empty()
+            && raw.prompts.is_empty()
+            && raw.rotate.is_none()
+            && raw.validation.is_none();
+        if only_names_a_secret {
             return Ok(Self::External(path));
-        };
+        }
         let outputs = match raw.outputs {
             Some(outputs) => outputs,
             None => vec!["value".parse()?],
@@ -430,7 +429,7 @@ impl TryFrom<RawEntry> for Entry {
             prompts: raw.prompts,
             rotate: raw.rotate,
             validation: raw.validation,
-            script,
+            script: raw.script,
         }))
     }
 }
@@ -564,7 +563,9 @@ impl SecretsFile {
         for generator in &mut file.generators {
             // Scripts run in their own work directory, where a relative
             // path would not be found.
-            generator.script = absolute(base.join(&generator.script))?;
+            if let Some(script) = &mut generator.script {
+                *script = absolute(base.join(&*script))?;
+            }
         }
         Ok(file)
     }
@@ -703,14 +704,17 @@ mod tests {
             regenerate("app/y").to_string(),
             "the file has no secret app/y"
         );
+        // With anything else, the entry is a secret that a script makes.
+        // The file just does not say which one.
         for change in [
             json!({ "rotate": "1d" }),
             json!({ "outputs": ["value"] }),
-            json!({ "publish": { "value": "g/y" } }),
             json!({ "inputs": { "k": "g/y" } }),
             json!({ "prompts": [{ "name": "k" }] }),
         ] {
-            assert!(external(change.clone()).is_err(), "{change}");
+            let file = external(change.clone()).unwrap();
+            assert!(file.external.is_empty(), "{change}");
+            assert_eq!(file.generators[0].script, None, "{change}");
         }
     }
 
@@ -726,7 +730,10 @@ mod tests {
         .unwrap();
         let order: Vec<_> = file.generators.iter().map(|g| g.path.to_string()).collect();
         assert_eq!(order, ["g/ca", "g/cert", "g/bundle"]);
-        assert_eq!(file.generators[0].script, Path::new("/base/s"));
+        assert_eq!(
+            file.generators[0].script.as_deref(),
+            Some(Path::new("/base/s"))
+        );
     }
 
     #[test]

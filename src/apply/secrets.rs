@@ -366,7 +366,10 @@ async fn execute<'g>(
         write_private(&dir_prompts.join(prompt.name.as_str()), value.as_bytes())?;
     }
 
-    let script = &generator.script;
+    let script = generator
+        .script
+        .as_ref()
+        .context("the secrets file does not name its script, so it only serves a dry run")?;
     let (mut command, program) = if options.no_sandbox {
         (Command::new(script), script.display().to_string())
     } else {
