@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::task::block_in_place;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Options, ask, unexpected};
+use super::{Options, ask, ask_all, unexpected};
 use crate::client::Client;
 use crate::proto::{Request, Response, SecretMeta};
 use crate::secrets_file::{FileName, Generator, GroupName, SecretPath, SecretsFile};
@@ -62,19 +62,31 @@ impl<'a> Listing<'a> {
         }
     }
 
-    pub async fn group(&mut self, group: &GroupName) -> Result<Option<&Secrets>> {
-        if !self.groups.contains_key(group) {
-            let request = Request::ListMeta {
-                group: group.to_string(),
-            };
-            let secrets = match ask(self.client, &request).await? {
+    /// Lists the groups that are not listed yet.
+    async fn list(&mut self, groups: impl IntoIterator<Item = GroupName>) -> Result<()> {
+        let mut groups = groups.into_iter().collect::<BTreeSet<_>>();
+        groups.retain(|group| !self.groups.contains_key(group));
+        let requests = groups.iter().map(|group| Request::ListMeta {
+            group: group.to_string(),
+        });
+        let requests = requests.collect::<Vec<_>>();
+        let responses = ask_all(self.client, &requests).await?;
+        for ((group, request), response) in groups.into_iter().zip(&requests).zip(responses) {
+            let secrets = match response {
                 Response::Meta(secrets) => {
                     Some(secrets.into_iter().map(|s| (s.name.clone(), s)).collect())
                 }
                 Response::Denied => None,
-                _ => return Err(unexpected(&request)),
+                _ => return Err(unexpected(request)),
             };
-            self.groups.insert(group.clone(), secrets);
+            self.groups.insert(group, secrets);
+        }
+        Ok(())
+    }
+
+    pub async fn group(&mut self, group: &GroupName) -> Result<Option<&Secrets>> {
+        if !self.groups.contains_key(group) {
+            self.list([group.clone()]).await?;
         }
         Ok(self.groups.get(group).and_then(Option::as_ref))
     }
@@ -143,6 +155,7 @@ async fn state(
     listing: &mut Listing<'_>,
     generator: &Generator,
     options: &Options,
+    records: &mut Values,
 ) -> Result<State> {
     if options.regenerate.contains(&generator.path) {
         return Ok(State::Outdated(Why::Requested));
@@ -168,7 +181,7 @@ async fn state(
     let Some(record) = generator.record() else {
         return Ok(State::Current);
     };
-    let Some(recorded) = get(listing.client, &record).await? else {
+    let Some(recorded) = records.remove(&record).flatten() else {
         return Ok(State::Unrecorded);
     };
     let recorded: GeneratedFrom =
@@ -198,13 +211,18 @@ pub async fn due<'f>(
     let mut changing = BTreeSet::new();
     let mut run = Vec::new();
     let mut unrecorded = Vec::new();
+    let groups = file.accounted().into_iter().map(|path| path.group);
+    let records = file.generators.iter().filter_map(Generator::record);
+    let records = records.collect::<Vec<_>>();
+    let (mut records, ()) =
+        tokio::try_join!(get_all(listing.client, &records), listing.list(groups))?;
     for generator in &file.generators {
         let reads_a_change = generator
             .inputs
             .values()
             .any(|path| changing.contains(path));
         // The generator's own reason says more than "an input changed".
-        let why = match state(listing, generator, options).await? {
+        let why = match state(listing, generator, options, &mut records).await? {
             State::Outdated(why) => why,
             _ if reads_a_change => Why::InputChanged,
             State::Current => continue,
@@ -277,6 +295,32 @@ pub async fn get(client: &Client, path: &SecretPath) -> Result<Option<Zeroizing<
         Response::Denied => Ok(None),
         _ => Err(unexpected(&request)),
     }
+}
+
+/// The values of secrets. `None` as in [`get`].
+pub type Values = BTreeMap<SecretPath, Option<Zeroizing<Vec<u8>>>>;
+
+pub async fn get_all<'p>(
+    client: &Client,
+    paths: impl IntoIterator<Item = &'p SecretPath>,
+) -> Result<Values> {
+    let paths = paths.into_iter().collect::<Vec<_>>();
+    let requests = paths.iter().map(|path| Request::Get {
+        group: path.group.to_string(),
+        name: path.name.clone(),
+    });
+    let requests = requests.collect::<Vec<_>>();
+    let responses = ask_all(client, &requests).await?;
+    let mut values = Values::new();
+    for ((path, request), response) in paths.into_iter().zip(&requests).zip(responses) {
+        let value = match response {
+            Response::Secret { value, .. } => Some(Zeroizing::new(value)),
+            Response::Denied => None,
+            _ => return Err(unexpected(request)),
+        };
+        values.insert(path.clone(), value);
+    }
+    Ok(values)
 }
 
 type Outputs<'g> = BTreeMap<&'g FileName, Zeroizing<Vec<u8>>>;
@@ -436,6 +480,7 @@ pub async fn unaccounted(
 ) -> Result<Vec<(SecretPath, u64)>> {
     let accounted = file.accounted();
     let mut out = Vec::new();
+    listing.list(file.mentioned_groups()).await?;
     for group in &file.mentioned_groups() {
         let secrets = if options.dry_run {
             let Some(secrets) = listing.group(group).await? else {

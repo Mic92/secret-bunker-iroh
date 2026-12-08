@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::client::Client;
 use crate::proto::{Request, Response, perms_str};
-use crate::secrets_file::{IdSource, KeyId, SecretPath, SecretsFile};
+use crate::secrets_file::{GroupName, IdSource, KeyId, SecretPath, SecretsFile};
 use crate::store::{PERM_ADMIN, PERM_READ, PERM_WRITE};
 use secrets::Listing;
 pub use secrets::Why;
@@ -48,6 +48,18 @@ async fn ask(client: &Client, request: &Request) -> Result<Response> {
         Response::Failed { reason } => bail!("{}: {reason}", request.op()),
         response => Ok(response),
     }
+}
+
+/// Asks many things in one round trip, so that the time does not grow
+/// with the number of secrets and groups.
+async fn ask_all(client: &Client, requests: &[Request]) -> Result<Vec<Response>> {
+    let responses = client.batch(requests).await?;
+    for (request, response) in requests.iter().zip(&responses) {
+        if let Response::Failed { reason } = response {
+            bail!("{}: {reason}", request.op());
+        }
+    }
+    Ok(responses)
 }
 
 fn unexpected(request: &Request) -> Error {
@@ -129,12 +141,20 @@ struct Ids<'f> {
 async fn resolve_ids<'f>(client: &Client, file: &'f SecretsFile) -> Result<Ids<'f>> {
     let mut known = BTreeMap::new();
     let mut awaited = Vec::new();
+    let id_secrets = file
+        .identities
+        .values()
+        .filter_map(|identity| match &identity.id {
+            IdSource::Secret(id_secret) => Some(id_secret),
+            _ => None,
+        });
+    let mut stored = secrets::get_all(client, id_secrets).await?;
     for (name, identity) in &file.identities {
         let id = match &identity.id {
             IdSource::Known(id) => *id,
             IdSource::Unknown => continue,
             IdSource::Secret(id_secret) => {
-                let Some(value) = secrets::get(client, id_secret).await? else {
+                let Some(value) = stored.remove(id_secret).flatten() else {
                     awaited.push(Awaited {
                         identity: name,
                         id_secret,
@@ -268,30 +288,47 @@ fn identity_changes(
     })
 }
 
-/// Groups that the file does not mention are left alone. The caller
-/// keeps its own grant unless the file sets one.
-async fn group_changes(
-    client: &Client,
-    file: &SecretsFile,
-    known: &BTreeMap<&str, EndpointId>,
-    caller: &String,
-    removed: &BTreeSet<String>,
-) -> Result<Vec<Action>> {
-    let mut actions = Vec::new();
+type Acls = BTreeMap<GroupName, Vec<(String, u8)>>;
+
+/// The grants that the bunker has on the groups of the file. A group
+/// that does not exist yet is left out.
+async fn existing_acls(client: &Client, file: &SecretsFile) -> Result<Acls> {
     let request = Request::ListGroups;
     let Response::Groups { groups, .. } = ask_as_admin(client, &request).await? else {
         return Err(unexpected(&request));
     };
     let existing: BTreeSet<_> = groups.into_iter().map(|group| group.name).collect();
+    let mut groups = file.mentioned_groups();
+    groups.retain(|group| existing.contains(group.as_str()));
+    let requests = groups.iter().map(|group| Request::GroupAcl {
+        group: group.to_string(),
+    });
+    let requests = requests.collect::<Vec<_>>();
+    let responses = ask_all(client, &requests).await?;
+    let mut acls = Acls::new();
+    for ((group, request), response) in groups.into_iter().zip(&requests).zip(responses) {
+        match response {
+            Response::Acl(entries) => acls.insert(group, entries),
+            Response::Denied => bail!("{}: denied (apply needs a service-admin key)", request.op()),
+            _ => return Err(unexpected(request)),
+        };
+    }
+    Ok(acls)
+}
+
+/// Groups that the file does not mention are left alone. The caller
+/// keeps its own grant unless the file sets one.
+fn group_changes(
+    file: &SecretsFile,
+    known: &BTreeMap<&str, EndpointId>,
+    caller: &String,
+    removed: &BTreeSet<String>,
+    mut acls: Acls,
+) -> Result<Vec<Action>> {
+    let mut actions = Vec::new();
     for (group, wanted) in file.grants(known) {
         let mut acl = BTreeMap::new();
-        if existing.contains(group.as_str()) {
-            let request = Request::GroupAcl {
-                group: group.to_string(),
-            };
-            let Response::Acl(entries) = ask_as_admin(client, &request).await? else {
-                return Err(unexpected(&request));
-            };
+        if let Some(entries) = acls.remove(&group) {
             acl.extend(entries);
         } else {
             let create = Request::CreateGroup {
@@ -401,13 +438,22 @@ async fn reconcile<'f>(
     options: &Options,
     outcome: &mut Outcome,
 ) -> Result<Vec<Awaited<'f>>> {
-    let Ids { known, awaited } = resolve_ids(client, file).await?;
-    let registered = registered(client, own).await?;
+    let (Ids { known, awaited }, registered, acls) = tokio::try_join!(
+        resolve_ids(client, file),
+        registered(client, own),
+        existing_acls(client, file)
+    )?;
     let IdentityChanges {
         mut actions,
         removed,
     } = identity_changes(file, &known, &registered, options)?;
-    actions.extend(group_changes(client, file, &known, &registered.caller, &removed).await?);
+    actions.extend(group_changes(
+        file,
+        &known,
+        &registered.caller,
+        &removed,
+        acls,
+    )?);
     for action in actions {
         options.say(&action);
         if !options.dry_run {
