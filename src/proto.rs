@@ -8,6 +8,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize as _;
 
 /// ALPN identifier for the bunker protocol.
 pub const ALPN: &[u8] = b"secret-bunker/1";
@@ -87,7 +88,16 @@ pub enum Request {
         name: String,
         service_admin: bool,
     },
+    /// Several requests in one round trip. They are handled in order and
+    /// each one is authorized and audited like a request of its own, so
+    /// one may fail while the others succeed. A batch cannot hold another
+    /// batch.
+    Batch(Vec<Request>),
 }
+
+/// Cap on the requests in a `Batch`. The bunker serves nobody else while
+/// it handles one.
+pub const MAX_BATCH: usize = 1024;
 
 /// Cap on group/secret/identity names. Keeps audit rows and sync
 /// manifest frames bounded regardless of the 4 MiB request cap.
@@ -97,6 +107,12 @@ impl Request {
     /// All name fields within [`MAX_NAME`].
     pub fn names_ok(&self) -> bool {
         let names: &[&String] = match self {
+            Request::Batch(requests) => {
+                return requests.len() <= MAX_BATCH
+                    && requests
+                        .iter()
+                        .all(|req| !matches!(req, Request::Batch(_)) && req.names_ok());
+            }
             Request::Get { group, name }
             | Request::Put { group, name, .. }
             | Request::Delete { group, name, .. } => &[group, name],
@@ -135,6 +151,7 @@ impl Request {
             Request::GroupAcl { .. } => "group-acl",
             Request::ListIdentityNames { .. } => "list-identity-names",
             Request::SetServiceAdmin { .. } => "set-service-admin",
+            Request::Batch(_) => "batch",
         }
     }
 
@@ -153,10 +170,19 @@ impl Request {
             Request::AddIdentity { name, .. }
             | Request::RemoveIdentity { name }
             | Request::SetServiceAdmin { name, .. } => name.clone(),
-            Request::ListIdentities | Request::ListGroups => String::new(),
+            Request::ListIdentities | Request::ListGroups | Request::Batch(_) => String::new(),
             Request::Grant {
                 group, identity, ..
             } => format!("{group}:{identity}"),
+        }
+    }
+
+    /// Best-effort scrub of the plaintext that a decoded request holds.
+    pub fn scrub(&mut self) {
+        match self {
+            Request::Put { value, .. } => value.zeroize(),
+            Request::Batch(requests) => requests.iter_mut().for_each(Request::scrub),
+            _ => {}
         }
     }
 }
@@ -205,6 +231,19 @@ pub enum Response {
     ReadOnlyReplica {
         authoritative: String,
     },
+    /// Reply to `Batch`: one response per request, in the same order.
+    Batch(Vec<Response>),
+}
+
+impl Response {
+    /// Best-effort scrub of the plaintext that a response holds.
+    pub fn scrub(&mut self) {
+        match self {
+            Response::Secret { value, .. } => value.zeroize(),
+            Response::Batch(responses) => responses.iter_mut().for_each(Response::scrub),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,6 +408,14 @@ mod tests {
             (
                 encode(&Response::VersionConflict { current: 65535 }).unwrap(),
                 "a16f56657273696f6e436f6e666c696374a16763757272656e7419ffff",
+            ),
+            (
+                encode(&Request::Batch(vec![Request::ListGroups])).unwrap(),
+                "a1654261746368816a4c69737447726f757073",
+            ),
+            (
+                encode(&Response::Batch(vec![Response::Denied, Response::Ok])).unwrap(),
+                "a1654261746368826644656e696564624f6b",
             ),
             (
                 encode(&Response::ReadOnlyReplica {

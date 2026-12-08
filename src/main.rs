@@ -1214,6 +1214,7 @@ async fn main() -> Result<()> {
                     eprintln!("read-only replica; write to {authoritative}");
                     std::process::exit(4);
                 }
+                Response::Batch(_) => anyhow::bail!("unexpected reply from the bunker"),
             }
         }
     }

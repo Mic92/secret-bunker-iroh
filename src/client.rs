@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
@@ -62,6 +62,21 @@ impl Client {
         let response = proto::decode(&bytes).context("decoding response");
         bytes.zeroize();
         response
+    }
+
+    /// Sends many requests in few round trips. The replies come in the
+    /// order of the requests.
+    pub async fn batch(&self, requests: &[Request]) -> Result<Vec<Response>> {
+        let mut responses = Vec::with_capacity(requests.len());
+        for chunk in requests.chunks(proto::MAX_BATCH) {
+            match self.request(&Request::Batch(chunk.to_vec())).await? {
+                Response::Batch(replies) if replies.len() == chunk.len() => {
+                    responses.extend(replies);
+                }
+                _ => bail!("batch: unexpected reply from the bunker (is it too old?)"),
+            }
+        }
+        Ok(responses)
     }
 
     pub async fn close(self) {

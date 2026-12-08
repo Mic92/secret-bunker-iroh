@@ -219,6 +219,24 @@ request; explicit per-group grants the identity holds are untouched.
 Revoking the last service admin is refused (`Failed`) — a bunker without
 one cannot be administered over the wire.
 
+### Batches
+
+```
+{"Batch": ["ListGroups", {"Get": {"group": "prod", "name": "db"}}]}
+```
+
+`Batch` carries up to 1024 requests in one frame and is answered with
+`{"Batch": [...]}`: one response per request, in the same order. The
+requests are handled in order, and no request of another client runs
+between them. Each one is authorized and audited like a request of its
+own, and one may be denied or fail while the others succeed. A batch that
+holds another batch, or more than 1024 requests, is malformed and gets
+`Denied`, as does a batch sent to a server that does not know the request.
+
+The server stores a batch, like every single request, with one commit:
+what the requests changed and their audit entries are kept together or,
+if the server stops before the commit, not at all.
+
 ## 6. Responses
 
 ```
@@ -239,6 +257,7 @@ one cannot be administered over the wire.
 {"IdentityNames":   ["admin", "ci"]}
 {"Failed":          {"reason": "group 'prod' already exists"}}
 {"ReadOnlyReplica": {"authoritative": "1a98…(64 hex chars)…27b6"}}
+{"Batch":           ["Denied", "Ok"]}
 ```
 
 Notes:

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -180,10 +181,7 @@ impl Bunker {
                 } else {
                     self.deny_malformed(remote)
                 };
-                // Best-effort scrub of the plaintext copy decode made.
-                if let Request::Put { value, .. } = &mut req {
-                    value.zeroize();
-                }
+                req.scrub();
                 response
             }
             Err(_) => self.deny_malformed(remote),
@@ -203,31 +201,51 @@ impl Bunker {
     pub fn handle(&self, remote: &str, req: &Request) -> Response {
         let inner = &*self.0;
         let mut store = self.lock_store();
-        // Groups a successful RemoveIdentity is about to touch (its ACL
-        // rows cascade away, its read-granted groups rotate): resolved
-        // before dispatch, published after — the identity is gone by then.
-        let removal_scope: Vec<String> = match req {
-            Request::RemoveIdentity { name } => match store.identity_by_name(name) {
-                Ok(Some(target)) => store
-                    .groups_for_identity(target.id)
-                    .map(|groups| groups.into_iter().map(|(name, _)| name).collect())
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            },
-            _ => Vec::new(),
+        let requests = match req {
+            Request::Batch(requests) => requests.as_slice(),
+            single => slice::from_ref(single),
         };
-        let outcome = Self::dispatch(inner, &mut store, remote, req);
-        let audit_outcome = audit_outcome(&outcome);
-        if let Err(err) = store.audit(remote, req.op(), &req.target(), audit_outcome) {
-            tracing::error!(%err, "audit append failed");
+        let mut touched = Vec::new();
+        let stored = store.in_transaction(|store| {
+            let handle = |req: &Request| {
+                // Groups a successful RemoveIdentity is about to touch (its ACL
+                // rows cascade away, its read-granted groups rotate): resolved
+                // before dispatch, published after — the identity is gone by then.
+                let removal_scope: Vec<String> = match req {
+                    Request::RemoveIdentity { name } => match store.identity_by_name(name) {
+                        Ok(Some(target)) => store
+                            .groups_for_identity(target.id)
+                            .map(|groups| groups.into_iter().map(|(name, _)| name).collect())
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let outcome = Self::dispatch(inner, store, remote, req);
+                let audit_outcome = audit_outcome(&outcome);
+                if let Err(err) = store.audit(remote, req.op(), &req.target(), audit_outcome) {
+                    tracing::error!(%err, "audit append failed");
+                }
+                if audit_outcome == "ok" {
+                    touched.extend(Self::touched_groups(req, removal_scope));
+                }
+                outcome
+            };
+            requests.iter().map(handle).collect::<Vec<_>>()
+        });
+        let mut responses = stored.unwrap_or_else(|err| {
+            tracing::error!(%err, "storing the outcome of a request failed");
+            touched.clear();
+            requests.iter().map(|_| Response::Denied).collect()
+        });
+        for group in touched {
+            // Err only means no live sync session is subscribed.
+            let _ = inner.events.send(group);
         }
-        if audit_outcome == "ok" {
-            for group in Self::touched_groups(req, removal_scope) {
-                // Err only means no live sync session is subscribed.
-                let _ = inner.events.send(group);
-            }
+        match req {
+            Request::Batch(_) => Response::Batch(responses),
+            _ => responses.pop().unwrap_or(Response::Denied),
         }
-        outcome
     }
 
     /// The group names a successful `req` mutated, for the sync event
@@ -255,7 +273,9 @@ impl Bunker {
             | Request::ListIdentities
             | Request::ListIdentityNames { .. }
             | Request::AddIdentity { .. }
-            | Request::SetServiceAdmin { .. } => Vec::new(),
+            | Request::SetServiceAdmin { .. }
+            // `handle` takes a batch apart and never passes it on.
+            | Request::Batch(_) => Vec::new(),
         }
     }
 
@@ -316,6 +336,7 @@ impl Bunker {
                 name,
                 service_admin,
             } => Self::set_service_admin(store, &ident, name, *service_admin),
+            Request::Batch(_) => Response::Denied,
         }
     }
 
@@ -1056,10 +1077,7 @@ impl ProtocolHandler for Bunker {
             };
             let mut encoded =
                 proto::encode(&response).map_err(|e| std::io::Error::other(e.to_string()))?;
-            // Best-effort scrub of plaintext copies once encoded/sent.
-            if let Response::Secret { value, .. } = &mut response {
-                value.zeroize();
-            }
+            response.scrub();
             let sent = send.write_all(&encoded).await;
             encoded.zeroize();
             sent.map_err(std::io::Error::other)?;
@@ -2019,6 +2037,85 @@ mod tests {
             ),
             Response::Failed { .. }
         ));
+    }
+
+    /// A batch answers every request in order and audits each one.
+    #[test]
+    fn a_batch_answers_and_audits_each_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("bunker.sqlite");
+        let op = age::x25519::Identity::generate();
+        let admin = iroh::SecretKey::generate().public().to_string();
+        let mut store = Store::open(&db).unwrap();
+        let recipient = op.to_public().to_string();
+        store.init(&recipient, &recipient, &admin, "admin").unwrap();
+        let bunker = Bunker::new(store, op).unwrap();
+        let put = |name: &str| Request::Put {
+            group: "g".into(),
+            name: name.into(),
+            value: b"v".to_vec(),
+            expected_version: 0,
+        };
+        let get = |group: &str| Request::Get {
+            group: group.into(),
+            name: "a".into(),
+        };
+        let mut rx = bunker.0.events.subscribe();
+        let batch = Request::Batch(vec![
+            Request::CreateGroup { name: "g".into() },
+            put("a"),
+            get("g"),
+            get("nope"),
+            put("a"),
+        ]);
+        assert_eq!(
+            bunker.handle(&admin, &batch),
+            Response::Batch(vec![
+                Response::Ok,
+                Response::Version { version: 1 },
+                Response::Secret {
+                    value: b"v".to_vec(),
+                    version: 1,
+                },
+                Response::Denied,
+                Response::VersionConflict { current: 1 },
+            ])
+        );
+        assert_eq!(rx.try_recv().unwrap(), "g");
+        assert_eq!(rx.try_recv().unwrap(), "g");
+        assert!(rx.try_recv().is_err());
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mut rows = conn
+            .prepare("SELECT op, target, outcome FROM audit_log ORDER BY seq")
+            .unwrap();
+        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        let audited: Vec<(String, String, String)> = rows.unwrap().map(Result::unwrap).collect();
+        let expected = [
+            ("create-group", "g", "ok"),
+            ("put", "g/a", "ok"),
+            ("get", "g/a", "ok"),
+            ("get", "nope/a", "denied"),
+            ("put", "g/a", "conflict"),
+        ];
+        let expected =
+            expected.map(|(op, target, outcome)| (op.into(), target.into(), outcome.into()));
+        assert_eq!(audited, expected);
+        assert!(matches!(
+            bunker.lock_store().verify_audit_chain().unwrap(),
+            crate::store::AuditVerification::Valid { entries: 5, .. }
+        ));
+    }
+
+    /// A batch in a batch and an oversized batch are malformed.
+    #[test]
+    fn a_batch_cannot_be_nested_or_oversized() {
+        let (bunker, admin) = test_bunker();
+        let nested = Request::Batch(vec![Request::Batch(vec![Request::ListGroups])]);
+        let oversized = Request::Batch(vec![Request::ListGroups; proto::MAX_BATCH + 1]);
+        for batch in [nested, oversized] {
+            let bytes = proto::encode(&batch).unwrap();
+            assert_eq!(bunker.handle_raw(&admin, &bytes), Response::Denied);
+        }
     }
 
     #[test]

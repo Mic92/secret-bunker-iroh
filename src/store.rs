@@ -269,7 +269,7 @@ impl Store {
         admin_name: &str,
     ) -> Result<()> {
         anyhow::ensure!(!self.is_initialized()?, "database is already initialized");
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         // ON CONFLICT DO UPDATE: a schema-only v1 database (created but
         // never initialized) already has a `schema_version` row from
         // `migrate()` by the time `init` runs, since `open` always
@@ -311,7 +311,7 @@ impl Store {
     /// multi-key stamp (like a replica's role bookkeeping) can never be
     /// torn by a crash between the writes.
     pub fn meta_set_many(&mut self, entries: &[(&str, &str)]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         for (key, value) in entries {
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -429,7 +429,7 @@ impl Store {
         // A DEK nobody can unwrap is a group nobody can ever read; refuse
         // to create one rather than discover it at the first `get`.
         anyhow::ensure!(!wraps.is_empty(), "a group DEK needs at least one wrap");
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "INSERT INTO secret_group (name, created_at) VALUES (?1, ?2)",
             params![name, now()],
@@ -571,7 +571,7 @@ impl Store {
     /// wraps, in one transaction. Returns the new version number.
     pub fn add_dek(&mut self, group_id: i64, wraps: &[(String, Vec<u8>)]) -> Result<u64> {
         anyhow::ensure!(!wraps.is_empty(), "a DEK version needs at least one wrap");
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let next = Self::insert_dek_version(&tx, group_id, wraps)?;
         tx.commit()?;
         Ok(next)
@@ -631,7 +631,7 @@ impl Store {
         rewrapped: &[(i64, u64, Vec<u8>)],
         new_operational_pubkey: &str,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         for (group_id, version, wrapped_op) in rewrapped {
             let n = tx.execute(
                 "UPDATE dek_wrap SET wrapped = ?3 WHERE group_id = ?1 AND dek_version = ?2 AND recipient = 'operational'",
@@ -709,7 +709,7 @@ impl Store {
             perms & PERM_READ != 0,
             "grant_with_wraps is only for grants that include read"
         );
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "INSERT INTO group_acl (identity_id, group_id, perms) VALUES (?1, ?2, ?3)
              ON CONFLICT (identity_id, group_id) DO UPDATE SET perms = ?3",
@@ -748,7 +748,7 @@ impl Store {
             new_perms & PERM_READ == 0,
             "revoke_read_and_rotate must not leave the read bit set"
         );
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         if new_perms == 0 {
             tx.execute(
                 "DELETE FROM group_acl WHERE identity_id = ?1 AND group_id = ?2",
@@ -786,7 +786,7 @@ impl Store {
                 "group {group_id}'s new DEK needs at least one wrap"
             );
         }
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let removed = tx.execute("DELETE FROM identity WHERE name = ?1", [name])?;
         if removed == 0 {
             return Ok(false); // dropping `tx` rolls back
@@ -805,7 +805,7 @@ impl Store {
     /// Append the next DEK version for a group with its wraps, inside an
     /// existing transaction. Returns the new version number.
     fn insert_dek_version(
-        tx: &rusqlite::Transaction<'_>,
+        tx: &Connection,
         group_id: i64,
         wraps: &[(String, Vec<u8>)],
     ) -> Result<u64> {
@@ -1016,7 +1016,7 @@ impl Store {
         fetched: &[FetchedSecret],
     ) -> Result<Vec<AppliedChange>> {
         let ts = now();
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
 
         // The group row itself: created on first sight, kept afterwards
         // (its id is what every other row here hangs off).
@@ -1268,7 +1268,7 @@ impl Store {
         ciphertext: &[u8],
         created_by: &str,
     ) -> Result<CasOutcome> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let existing: Option<(i64, i64)> = tx
             .query_row(
                 "SELECT id, current_version FROM secret WHERE group_id = ?1 AND name = ?2",
@@ -1313,7 +1313,7 @@ impl Store {
         name: &str,
         expected_version: u64,
     ) -> Result<CasOutcome> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let existing: Option<(i64, i64)> = tx
             .query_row(
                 "SELECT id, current_version FROM secret WHERE group_id = ?1 AND name = ?2",
@@ -1358,6 +1358,21 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Runs `work` in one transaction and commits what it changed. A
+    /// request and its audit entry are stored together or not at all,
+    /// and a batch waits for the disk only once. The methods that change
+    /// the store use savepoints, so one that fails undoes only itself.
+    pub fn in_transaction<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> Result<T> {
+        // A panic in an earlier `work` leaves its transaction open.
+        if !self.conn.is_autocommit() {
+            self.conn.execute_batch("ROLLBACK")?;
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let out = work(self);
+        self.conn.execute_batch("COMMIT")?;
+        Ok(out)
     }
 
     // ---- audit log ----

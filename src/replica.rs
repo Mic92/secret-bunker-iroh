@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -308,10 +309,7 @@ impl ReplicaServer {
                 } else {
                     self.deny_malformed(remote)
                 };
-                // Best-effort scrub of the plaintext copy decode made.
-                if let Request::Put { value, .. } = &mut req {
-                    value.zeroize();
-                }
+                req.scrub();
                 response
             }
             Err(_) => self.deny_malformed(remote),
@@ -330,13 +328,30 @@ impl ReplicaServer {
     /// audit chain. Synchronous: the store lock is never held across an
     /// await point.
     pub fn handle(&self, remote: &str, req: &Request) -> Response {
-        let store = self.inner.lock_store();
-        let outcome = dispatch(&self.inner, &store, remote, req);
-        let audit_outcome = server::audit_outcome(&outcome);
-        if let Err(err) = store.audit(remote, req.op(), &req.target(), audit_outcome) {
-            tracing::error!(%err, "audit append failed");
+        let mut store = self.inner.lock_store();
+        let requests = match req {
+            Request::Batch(requests) => requests.as_slice(),
+            single => slice::from_ref(single),
+        };
+        let stored = store.in_transaction(|store| {
+            let handle = |req: &Request| {
+                let outcome = dispatch(&self.inner, store, remote, req);
+                let audit_outcome = server::audit_outcome(&outcome);
+                if let Err(err) = store.audit(remote, req.op(), &req.target(), audit_outcome) {
+                    tracing::error!(%err, "audit append failed");
+                }
+                outcome
+            };
+            requests.iter().map(handle).collect::<Vec<_>>()
+        });
+        let mut responses = stored.unwrap_or_else(|err| {
+            tracing::error!(%err, "storing the audit entries failed");
+            requests.iter().map(|_| Response::Denied).collect()
+        });
+        match req {
+            Request::Batch(_) => Response::Batch(responses),
+            _ => responses.pop().unwrap_or(Response::Denied),
         }
-        outcome
     }
 }
 
@@ -367,7 +382,8 @@ fn dispatch(inner: &ReplicaInner, store: &Store, remote: &str, req: &Request) ->
             server::list_identity_names(store, &ident, group, false)
         }
         // Service-admin gated upstream; a mirror holds no service admins.
-        Request::ListIdentities => Response::Denied,
+        // `handle` takes a batch apart and never passes it on.
+        Request::ListIdentities | Request::Batch(_) => Response::Denied,
         // Deliberately exhaustive: a new Request variant must decide here
         // whether the mirror can answer it, rather than silently falling
         // into the redirect.
@@ -411,10 +427,7 @@ impl ProtocolHandler for ReplicaServer {
             };
             let mut encoded =
                 proto::encode(&response).map_err(|e| std::io::Error::other(e.to_string()))?;
-            // Best-effort scrub of plaintext copies once encoded/sent.
-            if let Response::Secret { value, .. } = &mut response {
-                value.zeroize();
-            }
+            response.scrub();
             let sent = send.write_all(&encoded).await;
             encoded.zeroize();
             sent.map_err(std::io::Error::other)?;
