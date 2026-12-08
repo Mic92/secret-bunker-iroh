@@ -8,7 +8,7 @@ description = "Secrets bunker over iroh: p2p QUIC transport, EndpointId ACLs, ag
 repository = "https://github.com/fables-for-robots/secret-bunker-iroh"
 
 [workspace]
-members = ["operator", "bunker-creds"]
+members = ["operator", "bunker-creds", "tui"]
 resolver = "3"
 
 [dependencies]
@@ -23,7 +23,6 @@ iroh = "1"
 iroh-mdns-address-lookup = "0.4"
 ciborium = "0.2"
 rand = "0.8"
-ratatui = "0.30"
 rpassword = "7"
 rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

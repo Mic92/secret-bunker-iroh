@@ -122,10 +122,12 @@ version instead of clobbering a concurrent write.
 
 ![Demo of the secret-bunker TUI: browsing groups, viewing and creating secrets, managing ACLs and identities](docs/tui-demo.gif)
 
-`tui` opens an interactive, role-aware view of the bunker:
+`secret-bunker-tui` opens an interactive, role-aware view of the bunker.
+It is a program of its own (workspace member `tui/`), so that the bunker
+and its other clients do not carry a terminal library:
 
 ```sh
-secret-bunker-iroh tui   # uses the "default" alias; --server <id-or-alias> to override
+secret-bunker-tui   # uses the "default" alias; --server <id-or-alias> to override
 ```
 
 Everyone gets the two-pane browser — groups on the left (with your

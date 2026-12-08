@@ -1,0 +1,15 @@
+[package]
+name = "secret-bunker-tui"
+version = "0.1.4"
+edition = "2024"
+rust-version = "1.91"
+license = "AGPL-3.0-or-later"
+description = "Terminal UI for a secret bunker"
+
+[dependencies]
+secret-bunker-iroh = { path = ".." }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+iroh = "1"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

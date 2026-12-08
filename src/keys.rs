@@ -144,6 +144,27 @@ pub fn load_endpoint_key(path: &Path) -> Result<SecretKey> {
 
 /// Load the key at `path`, generating it first when missing.
 /// Returns `(key, freshly_generated)`.
+/// Resolve a key path: an explicit path must exist (no silent identity
+/// minting on typos); the default XDG path is auto-generated when missing.
+pub fn resolve_endpoint_key(explicit: Option<PathBuf>, role: KeyRole) -> Result<SecretKey> {
+    match explicit {
+        Some(path) => load_endpoint_key(&path),
+        None => {
+            let path = default_key_path(role)?;
+            let (secret, generated) = load_or_generate_endpoint_key(&path)?;
+            if generated {
+                eprintln!(
+                    "generated new {} key at {} (endpoint id: {})",
+                    role.filename(),
+                    path.display(),
+                    secret.public()
+                );
+            }
+            Ok(secret)
+        }
+    }
+}
+
 pub fn load_or_generate_endpoint_key(path: &Path) -> Result<(SecretKey, bool)> {
     if path.exists() {
         Ok((load_endpoint_key(path)?, false))

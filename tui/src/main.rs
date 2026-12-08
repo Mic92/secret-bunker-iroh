@@ -9,9 +9,14 @@
 //! Runs on a blocking thread; network calls go through a tokio runtime
 //! handle. One request is in flight at a time, mirroring the CLI.
 
+use std::io::IsTerminal as _;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use clap::Parser;
+use iroh::{EndpointAddr, TransportAddr};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -20,8 +25,12 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui::{DefaultTerminal, Frame};
 use tokio::runtime::Handle;
 
-use crate::client::Client;
-use crate::proto::{GroupInfo, IdentityInfo, Request, Response, parse_perms, perms_str};
+use secret_bunker_iroh::client::Client;
+use secret_bunker_iroh::keys::{self, KeyRole};
+use secret_bunker_iroh::proto::{
+    GroupInfo, IdentityInfo, Request, Response, parse_perms, perms_str,
+};
+use secret_bunker_iroh::servers;
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
@@ -35,7 +44,42 @@ fn grant_candidates(names: Vec<String>, acl: &[(String, u8)]) -> Vec<String> {
         .collect()
 }
 
-pub fn run(handle: Handle, client: Client, my_id: String) -> Result<()> {
+/// Interactive terminal UI for a secret bunker (role-aware: user, group
+/// admin, service admin).
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// This client's iroh endpoint secret key file. Defaults to the
+    /// XDG data dir, auto-generating there when missing.
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// The bunker's EndpointId (hex) or a server alias. Defaults to
+    /// the "default" alias.
+    #[arg(long)]
+    server: Option<String>,
+    /// Direct socket address(es) of the bunker; when omitted, n0
+    /// discovery resolves the EndpointId.
+    #[arg(long)]
+    server_addr: Vec<SocketAddr>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    ensure!(
+        std::io::stdout().is_terminal(),
+        "the TUI needs an interactive terminal"
+    );
+    let secret = keys::resolve_endpoint_key(args.key, KeyRole::Client)?;
+    let my_id = secret.public().to_string();
+    let server_id = servers::resolve(args.server.as_deref())?;
+    let addrs = args.server_addr.into_iter().map(TransportAddr::Ip);
+    let client = Client::connect(secret, EndpointAddr::from_parts(server_id, addrs)).await?;
+    let handle = Handle::current();
+    tokio::task::spawn_blocking(move || run(handle, client, my_id)).await?
+}
+
+fn run(handle: Handle, client: Client, my_id: String) -> Result<()> {
     let mut terminal = ratatui::init();
     let result = App::new(handle, client, my_id).run(&mut terminal);
     ratatui::restore();

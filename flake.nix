@@ -30,7 +30,7 @@
           bunker = import ./. { inherit pkgs crane; };
         in
         {
-          inherit (bunker.packages) secret-bunker-iroh bunker-creds operator;
+          inherit (bunker.packages) secret-bunker-iroh bunker-creds operator secret-bunker-tui;
           default = bunker.packages.secret-bunker-iroh;
         });
 

@@ -131,21 +131,6 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DbCmd,
     },
-    /// Interactive terminal UI (role-aware: user, group admin, service admin).
-    Tui {
-        /// This client's iroh endpoint secret key file. Defaults to the
-        /// XDG data dir, auto-generating there when missing.
-        #[arg(long)]
-        key: Option<PathBuf>,
-        /// The bunker's EndpointId (hex) or a server alias. Defaults to
-        /// the "default" alias.
-        #[arg(long)]
-        server: Option<String>,
-        /// Direct socket address(es) of the bunker; when omitted, n0
-        /// discovery resolves the EndpointId.
-        #[arg(long)]
-        server_addr: Vec<SocketAddr>,
-    },
     /// Make a bunker match a secrets file: identities, groups and grants
     /// first, then the secret values that are missing or due.
     ///
@@ -367,27 +352,6 @@ enum KeyCmd {
         #[arg(long)]
         force: bool,
     },
-}
-
-/// Resolve a key path: an explicit path must exist (no silent identity
-/// minting on typos); the default XDG path is auto-generated when missing.
-fn resolve_endpoint_key(explicit: Option<PathBuf>, role: KeyRole) -> Result<iroh::SecretKey> {
-    match explicit {
-        Some(path) => keys::load_endpoint_key(&path),
-        None => {
-            let path = keys::default_key_path(role)?;
-            let (secret, generated) = keys::load_or_generate_endpoint_key(&path)?;
-            if generated {
-                eprintln!(
-                    "generated new {} key at {} (endpoint id: {})",
-                    role.filename(),
-                    path.display(),
-                    secret.public()
-                );
-            }
-            Ok(secret)
-        }
-    }
 }
 
 fn resolve_operational_key(explicit: Option<PathBuf>) -> Result<age::x25519::Identity> {
@@ -717,7 +681,7 @@ async fn main() -> Result<()> {
             let admin: EndpointId = match admin_id {
                 Some(s) => s.parse().context("parsing --admin-id")?,
                 None => {
-                    let id = resolve_endpoint_key(None, KeyRole::Client)?.public();
+                    let id = keys::resolve_endpoint_key(None, KeyRole::Client)?.public();
                     eprintln!("admin identity: {id} (this machine's client.key)");
                     id
                 }
@@ -747,7 +711,7 @@ async fn main() -> Result<()> {
                     "--operational-key is meaningless with --replica-of"
                 );
                 let authoritative = secret_bunker_iroh::servers::resolve(Some(&target))?;
-                let secret = resolve_endpoint_key(endpoint_key, KeyRole::Server)?;
+                let secret = keys::resolve_endpoint_key(endpoint_key, KeyRole::Server)?;
                 // Same self-healing loop as the authoritative path below;
                 // each generation respawns the sync engine over the fresh
                 // endpoint (the mirror database carries all state).
@@ -827,7 +791,7 @@ async fn main() -> Result<()> {
                 replica_addr.is_empty(),
                 "--replica-addr is only meaningful with --replica-of"
             );
-            let secret = resolve_endpoint_key(endpoint_key, KeyRole::Server)?;
+            let secret = keys::resolve_endpoint_key(endpoint_key, KeyRole::Server)?;
             let op = resolve_operational_key(operational_key)?;
             let store = Store::open(&db)?;
             let bunker = Bunker::new(store, op)?;
@@ -979,31 +943,6 @@ async fn main() -> Result<()> {
                 }
             }
         },
-        Cmd::Tui {
-            key,
-            server,
-            server_addr,
-        } => {
-            use std::io::IsTerminal;
-            anyhow::ensure!(
-                std::io::stdout().is_terminal(),
-                "the TUI needs an interactive terminal"
-            );
-            let secret = resolve_endpoint_key(key, KeyRole::Client)?;
-            let my_id = secret.public().to_string();
-            let server_id = secret_bunker_iroh::servers::resolve(server.as_deref())?;
-            let addr = if server_addr.is_empty() {
-                EndpointAddr::new(server_id)
-            } else {
-                EndpointAddr::from_parts(server_id, server_addr.into_iter().map(TransportAddr::Ip))
-            };
-            let client = Client::connect(secret, addr).await?;
-            let handle = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || {
-                secret_bunker_iroh::tui::run(handle, client, my_id)
-            })
-            .await??;
-        }
         Cmd::Apply {
             key,
             file,
@@ -1025,7 +964,7 @@ async fn main() -> Result<()> {
                 no_sandbox,
                 json,
             };
-            let secret = resolve_endpoint_key(key, KeyRole::Client)?;
+            let secret = keys::resolve_endpoint_key(key, KeyRole::Client)?;
             let own = secret.public();
             let addrs = file.bunker.addr.iter().copied().map(TransportAddr::Ip);
             let addr = EndpointAddr::from_parts(file.bunker.id.0, addrs);
@@ -1051,7 +990,7 @@ async fn main() -> Result<()> {
             server_addr,
             cmd,
         } => {
-            let secret = resolve_endpoint_key(key, KeyRole::Client)?;
+            let secret = keys::resolve_endpoint_key(key, KeyRole::Client)?;
             let server_id = secret_bunker_iroh::servers::resolve(server.as_deref())?;
             let addr = if server_addr.is_empty() {
                 EndpointAddr::new(server_id)

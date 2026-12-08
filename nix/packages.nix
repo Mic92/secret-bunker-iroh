@@ -10,6 +10,7 @@ let
       ../tests
       ../operator
       ../bunker-creds
+      ../tui
     ];
   };
   inherit ((lib.importTOML ../Cargo.toml).package) version;
@@ -26,9 +27,9 @@ let
     doCheck = false;
   };
   # The dependencies of the bunker and bunker-creds. They are built once
-  # and only again when Cargo.lock changes. The operator builds
-  # what it needs beyond that itself, so a host that only runs the
-  # bunker does not compile the Kubernetes libraries.
+  # and only again when Cargo.lock changes. The operator and the TUI
+  # build what they need beyond that themselves, so a host that only
+  # runs the bunker does not compile Kubernetes and terminal libraries.
   cargoArtifacts = craneLib.buildDepsOnly (
     common
     // {
@@ -55,6 +56,8 @@ in
   secret-bunker-iroh = package "secret-bunker-iroh" { };
 
   operator = package "secret-bunker-operator" { meta.mainProgram = "operator"; };
+
+  secret-bunker-tui = package "secret-bunker-tui" { };
 
   bunker-creds = package "bunker-creds" {
     nativeBuildInputs =
