@@ -1,12 +1,17 @@
 //! Client: connects to a bunker by EndpointId and issues requests.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
+use tokio::time::timeout;
 use zeroize::Zeroize;
 
 use crate::proto::{self, Request, Response};
+
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct Client {
     endpoint: Endpoint,
@@ -61,6 +66,9 @@ impl Client {
 
     pub async fn close(self) {
         self.conn.close(0u32.into(), b"done");
-        self.endpoint.close().await;
+        // All replies are in, so the close only lets the bunker free the
+        // connection early. Waiting for its acknowledgement can take
+        // seconds, which a command that runs once should not spend.
+        let _ = timeout(CLOSE_TIMEOUT, self.endpoint.close()).await;
     }
 }
