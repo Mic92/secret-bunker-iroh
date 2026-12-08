@@ -4,9 +4,23 @@
 {
   pkgs ? import <nixpkgs> { },
   lib ? pkgs.lib,
+  # The source of crane. Without flakes it is the one of flake.lock.
+  crane ?
+    let
+      inherit ((lib.importJSON ./flake.lock).nodes.crane) locked;
+    in
+    fetchTarball {
+      url = "https://github.com/${locked.owner}/${locked.repo}/archive/${locked.rev}.tar.gz";
+      sha256 = locked.narHash;
+    },
 }:
 let
-  packagesFor = pkgs: import ./nix/packages.nix { inherit pkgs; };
+  packagesFor =
+    pkgs:
+    import ./nix/packages.nix {
+      inherit pkgs;
+      craneLib = import crane { inherit pkgs; };
+    };
   secrets = import ./nix/secrets { inherit lib packagesFor; };
 in
 {

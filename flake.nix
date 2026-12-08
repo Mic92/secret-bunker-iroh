@@ -5,9 +5,10 @@
 
     systems.url = "github:nix-systems/default";
 
+    crane.url = "github:ipetkov/crane";
   };
 
-  outputs = { self, nixpkgs, systems, ... }@inputs:
+  outputs = { self, nixpkgs, systems, crane, ... }:
     let
       eachSystem = f:
         nixpkgs.lib.genAttrs (import systems)
@@ -26,31 +27,19 @@
 
       packages = eachSystem (system: pkgs:
         let
-          bunker = import ./. { inherit pkgs; };
-          operator = pkgs.rustPlatform.buildRustPackage {
-            pname = "secret-bunker-operator";
-            version = "0.1.0";
-            src = self;
-            cargoLock.lockFile = ./Cargo.lock;
-            buildAndTestSubdir = "operator";
-            # Tests run in CI via the cargo-native `test` job; skip them in the
-            # nix sandbox, which blocks the real UDP/QUIC socket binds the
-            # iroh integration tests need (EPERM under sandbox-exec on Darwin).
-            doCheck = false;
-          };
+          bunker = import ./. { inherit pkgs crane; };
         in
         {
-          inherit operator;
-          inherit (bunker.packages) secret-bunker-iroh bunker-creds;
+          inherit (bunker.packages) secret-bunker-iroh bunker-creds operator;
           default = bunker.packages.secret-bunker-iroh;
         });
 
-      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; }) nixosModules darwinModules lib;
+      inherit (import ./. { pkgs = null; inherit (nixpkgs) lib; inherit crane; }) nixosModules darwinModules lib;
 
       checks.x86_64-linux =
         let
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
-          bunker = import ./. { inherit pkgs; };
+          bunker = import ./. { inherit pkgs crane; };
         in
         {
           bunker-creds = pkgs.testers.runNixOSTest (import ./nix/tests/bunker-creds.nix { inherit self; });
